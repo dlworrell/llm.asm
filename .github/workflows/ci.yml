@@ -43,23 +43,7 @@ jobs:
         working-directory: 00-engine/kernels/sm86/dense
         run: |
           sudo apt-get install -y --no-install-recommends qemu-user
-          # TEMPORARY diagnostic, removed before merge: report the toolchain and the
-          # tail of the output as annotations, which can be read without the logs.
-          enc() { sed 's/%/%25/g; s/\r/%0D/g' | awk '{printf "%s%%0A", $0}'; }
-          { . /etc/os-release; echo "$PRETTY_NAME"; uname -m; nasm -v; ld -v; python3 -V;
-            qemu-x86_64 --version | head -n 1; grep -m 1 'model name' /proc/cpuinfo; } > "$RUNNER_TEMP/tools.txt" 2>&1
-          echo "::notice title=SSE2 step toolchain::$(enc < "$RUNNER_TEMP/tools.txt")"
-          set +e
-          make verify-sse2 test-sse2-westmere test-sse2-parity > "$RUNNER_TEMP/sse2.log" 2>&1
-          rc=$?
-          cat "$RUNNER_TEMP/sse2.log"
-          if [ "$rc" -ne 0 ]; then
-            echo "::error title=SSE2 step output (last 25 lines)::$(tail -n 25 "$RUNNER_TEMP/sse2.log" | enc)"
-          fi
-          bash ../../../../.github/diag/westmere_probe.sh > "$RUNNER_TEMP/probe.txt" 2>&1
-          cat "$RUNNER_TEMP/probe.txt"
-          echo "::warning title=Westmere probes::$(head -n 120 "$RUNNER_TEMP/probe.txt" | enc)"
-          exit "$rc"
+          make verify-sse2 test-sse2-westmere test-sse2-parity
 
   # Pure toolchain check: every phase assembles and links. No model needed.
   build:
