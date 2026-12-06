@@ -13,6 +13,17 @@
 ;   CVTPH2PS_SSE2 x, t1, t2, t3  x holds four binary16 values, zero-extended to
 ;                                dwords; converts them to binary32 in place.
 ;                                t1..t3 are scratch xmm registers.
+;
+; Credits: both directions follow Fabian "ryg" Giesen's public-domain
+; conversion code. CVTPH2PS_SSE2 has the shape of half_to_float4b_SSE2 in
+; https://gist.github.com/rygorous/2144712 (rebias, Inf/NaN exponent fix-up,
+; subnormal select); here subnormals come from cvtdq2ps * 2^-24 instead of a
+; float subtraction, and NaNs are quieted to match F16C. The normal-range
+; rounding in f16_sse2_from_f32 is float_to_half_fast3_rtne's
+; (+ (15-127)<<23 + 0xfff + odd bit, then >> 13) from
+; https://gist.github.com/rygorous/2156668 (CC0); its subnormal path is an
+; integer round-half-even shift instead of an FP add, so MXCSR does not matter.
+; The NaN results were measured on F16C hardware.
 ; ============================================================================
 
 %macro F16_SSE2_DATA 0
