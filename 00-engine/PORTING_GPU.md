@@ -74,6 +74,9 @@ make iso MODEL=/path/to/Qwen3.5-0.8B-Q8_0.gguf TARGET=<your-target>
 - **Boot & GSP (Bare-Metal UEFI):** Shares the exact same VBIOS `FWSEC-FRTS` → SEC2 `BooterLoad` → R610 `gsp_ga10x.bin` → Ampere/Ada GMMU v2 flow as `nvidia_ga10x`. Remaining bare-metal delta is adding AD10x PCI IDs and switching compute class `0xC9C0` + DW51 `0x89` in `baremetal/drivers/nvidia_ad10x/`.
 - **ISA (`SM89`):** 100% binary-compatible with all 158 existing `SM86` kernels (verified 0 errors via `nvdisasm -b SM89`).
 
+### NVIDIA Kepler (`SM37` — Tesla K80)
+- **Plan only:** no GSP, driver R470, no usermode doorbell, 64-bit SASS with scheduling control words, and no Tensor Cores; the host CPUs it targets have no AVX. See [`PORTING_SM37.md`](PORTING_SM37.md).
+
 ### NVIDIA Blackwell (`SM120` — RTX 5090 / 5080)
 - **Boot & GSP:** Uses **GSP-FMC** (direct RISC-V boot on GSP without SEC2 `BooterLoad`), compute class `0xCEC0` (`BLACKWELL_COMPUTE_B`; `0xCD97` is the 3D class), copy class `0xCAB5`, and QMD v05_00.
 - **ISA (`SM120`):** New Blackwell SASS encodings + warp-level `mma.sync` FP4/FP6/FP8 Tensor Core instructions (`tcgen05` is `sm_100a`/`sm_103a` only). Linux-static port: [`PORTING_SM120.md`](PORTING_SM120.md).
