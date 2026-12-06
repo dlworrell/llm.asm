@@ -47,7 +47,7 @@ Before this step, `SSE2=1` covered only the CPU-only OS build (`make os`); the G
 The checks, all run in CI:
 
 - `make verify-sse2`: `scripts/check_isa.py --profile sse2` on the binary;
-- `make test-sse2-westmere`: the loader, sampler and binary16 tests, natively and under `qemu-x86_64 -cpu Westmere`, where any AVX instruction faults;
+- `make test-sse2-westmere`: the loader, sampler and binary16 tests, natively and under `qemu-x86_64 -cpu Westmere`, where any AVX instruction faults. CI runs this target on `ubuntu-24.04`, because the C library on GitHub's Ubuntu 26.04 image uses AVX (see the work log);
 - `make test-sse2-parity`: the SSE2 and AVX2 loaders stage identical bytes from adversarial F32/F16 tensors.
 
 The default AVX2 build is unchanged.
@@ -187,7 +187,7 @@ Newest last. Each K80 PR adds its entry here and updates §7.
   - confirmed the Kepler class numbers against NVIDIA's `open-gpu-doc` headers;
   - corrected the QMD version from a guessed v01_07 to v00_06 (`cla1c0qmd.h`);
   - recorded that `GPPut` stays at USERD offset `0x8C`, as on Ampere.
-- **Step 1: host code without AVX.** PR #2 (commits `0646339` and `755a4b5`), described under step 1 in §2. Verified on an AVX2 + F16C host and under QEMU's Westmere CPU model:
+- **Step 1: host code without AVX.** PR #2 (commits `0646339` and `755a4b5`; CI fix `8cb100d`), described under step 1 in §2. Verified on an AVX2 + F16C host and under QEMU's Westmere CPU model:
   - the `SSE2=1` `asm-llm-gpu` has 9234 instructions and none newer than SSE2;
   - the loader, sampler and binary16 tests pass natively and on the emulated Westmere CPU. The default AVX2 build fails there with illegal-instruction faults.
   - the SSE2 and AVX2 loaders stage identical bytes: 60 runs, 17 244 160 bytes of adversarial F32/F16 data;
@@ -198,6 +198,16 @@ Newest last. Each K80 PR adds its entry here and updates §7.
   - Step 1's table listed `dense/nvrm.asm` as needing work; its `ymm` copies are Blackwell-only (`SASS_SM120`).
   - `multi-arch/gguf_loader.asm` is not covered by PR #2.
   - The prior-work survey marked gdev's licence as unclear; GitHub reports its licence file as MIT.
+- **Step 1 CI on Ubuntu 26.04.** PR #2's CI job failed although every check passed locally on Ubuntu 24.04. The Actions logs cannot be read from the agent's environment, so two temporary commits wrote the toolchain versions and the failing output as check-run annotations, which can be read (`e113ce4`, `35b922f`; reverted in `e5f5a92`).
+  - GitHub's `ubuntu-latest` is now Ubuntu 26.04.1: NASM 3.01, binutils 2.46, Python 3.14, QEMU 10.2, on a Xeon 6973P.
+  - On that image the `SSE2=1` build, the ISA scan, the native tests and the AVX2 parity check pass. So does the static loader under emulation. NASM 3.01 needed no change.
+  - What failed: the runner's own dynamic loader (`ld-linux-x86-64.so.2`) executes AVX instructions at start-up (`vpxor xmm0, xmm0, xmm0`, then `vmovdqu` stores of `ymm0`). It was found by reading the faulting address from QEMU's core file and searching the runner's libraries for those bytes. So nothing dynamically linked can start on an emulated pre-AVX CPU there, not even `/bin/true`. That includes the `python3` that loads the sampler and binary16 test libraries. Every AVX-less CPU model tried (Nehalem to Haswell) fails the same way. Ubuntu 26.04 publishes an `amd64v3` (AVX2-baseline) variant of its archive, and the runner's loader behaves like that variant; which one the image installs was not checked.
+  - Fix (`8cb100d`): the emulated-CPU tests run in their own CI job on `ubuntu-24.04`. The scan and parity check stay on `ubuntu-latest`. `make test-sse2-westmere` first checks that `/bin/true` runs under emulation, and stops with an explanation if it doesn't. Both jobs' commands were run in a fresh clone before pushing.
+  - For the K80 host: whatever Linux runs the engine must have a baseline (`amd64`, not `amd64v3`) userspace if its programs are dynamically linked. The engine itself is static and does not depend on this.
+- **Cooling hardware (owner).** The owner is printing air ducts for the HP 489848-001 / 532149-001 fan modules, one per card, with sensors wired to the RP2040 controller (openCUDA #38), and setting up the eSATA RAID enclosure and Proxmox passthrough. A search of Thingiverse, Printables, Cults3D and MakerWorld found no duct made for the Cubix Xpander Desktop Elite or for this fan. Candidate starting points, not yet used, so not yet in §7:
+  - Yellow571's [40 mm fan adapter for the Tesla K80](https://www.thingiverse.com/thing:6353081) (CC BY-SA 4.0, marked work in progress);
+  - justinschmitt's [40 mm ultra-compact Tesla shroud](https://cults3d.com/en/3d-model/gadget/nvidia-tesla-p40-p100-v100-k80-m40-fan-shroud-duct-for-40mm-fan-ultra-compact) (paid; turns the fan 90° above the card).
+  - The fan inside the module, a Delta GFB0412EHS, is 40 × 40 × 56 mm, deeper than the 40 × 20 and 40 × 28 mm fans those designs assume. Cubix rates the enclosure for cards up to 267 mm, the K80's length, so the space beyond the card end has to be measured first.
 - **Hardware gate (§6).** Not cleared; nothing has been powered.
 
 ### Open decisions
