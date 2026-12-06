@@ -157,6 +157,8 @@ make test-sse2-westmere   # loader, sampler and binary16 tests, natively and on 
 make test-sse2-parity     # the SSE2 and AVX2 loaders stage identical bytes (needs an AVX2 + F16C CPU)
 ```
 
+`test-sse2-westmere` runs the host's own `python3` on the emulated CPU, so the host's C library must run there too. Ubuntu 24.04's does; the C library on GitHub's Ubuntu 26.04 runner image uses AVX, and the target stops with an error there. CI runs it on `ubuntu-24.04`.
+
 ---
 
 ## Files

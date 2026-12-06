@@ -109,9 +109,13 @@ test-sse2-parity:
 	python3 test_sse2_parity.py $(BUILD)/test_gguf_loader.avx2 $(BUILD)/test_gguf_loader.sse2
 
 # The SSE2 tests natively, then on an emulated Westmere CPU (no AVX), where any
-# AVX instruction is an illegal-instruction fault. Needs qemu-user.
+# AVX instruction is an illegal-instruction fault. Needs qemu-user, and a host
+# whose own C library runs on that CPU: the sampler and binary16 tests run the
+# host's python3 under emulation. GitHub's Ubuntu 26.04 runner image fails
+# that (its dynamic loader uses AVX); Ubuntu 24.04 passes.
 QEMU ?= qemu-x86_64 -cpu Westmere
 test-sse2-westmere:
+	@$(QEMU) /bin/true || { echo "test-sse2-westmere: this host's own programs (/bin/true) cannot run under '$(QEMU)': its C library needs a newer CPU. Run this target on a host with a baseline x86-64 userspace, such as Ubuntu 24.04." >&2; exit 1; }
 	$(MAKE) SSE2=1 test-gguf-cpu test-sampling test-f16-sse2
 	printf '#!/bin/sh\nexec $(QEMU) %s "$$@"\n' "$(abspath $(BUILD))/test_gguf_loader" > $(BUILD)/test_gguf_loader.westmere
 	chmod +x $(BUILD)/test_gguf_loader.westmere
