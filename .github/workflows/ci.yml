@@ -39,6 +39,11 @@ jobs:
           make build/test_tiny_c build/native_http_sec
           python3 tests/test_tiny_c.py build/test_tiny_c
           python3 tests/test_http_security.py build/native_http_sec
+      - name: x86-64 baseline host build (SSE2=1), tested on an emulated Westmere CPU
+        working-directory: 00-engine/kernels/sm86/dense
+        run: |
+          sudo apt-get install -y --no-install-recommends qemu-user
+          make verify-sse2 test-sse2-westmere test-sse2-parity
 
   # Pure toolchain check: every phase assembles and links. No model needed.
   build:
