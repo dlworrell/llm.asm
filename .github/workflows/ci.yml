@@ -54,8 +54,11 @@ jobs:
           rc=$?
           cat "$RUNNER_TEMP/sse2.log"
           if [ "$rc" -ne 0 ]; then
-            echo "::error title=SSE2 step output (last 60 lines)::$(tail -n 60 "$RUNNER_TEMP/sse2.log" | enc)"
+            echo "::error title=SSE2 step output (last 25 lines)::$(tail -n 25 "$RUNNER_TEMP/sse2.log" | enc)"
           fi
+          bash ../../../../.github/diag/westmere_probe.sh > "$RUNNER_TEMP/probe.txt" 2>&1
+          cat "$RUNNER_TEMP/probe.txt"
+          echo "::warning title=Westmere probes::$(head -n 120 "$RUNNER_TEMP/probe.txt" | enc)"
           exit "$rc"
 
   # Pure toolchain check: every phase assembles and links. No model needed.
