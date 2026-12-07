@@ -1,3 +1,50 @@
+<!-- This fork's section. It stays above upstream's README so that merges from upstream touch only the lines below it. -->
+
+# llm.asm on the Tesla K80
+
+**This fork ports [llm.asm](https://github.com/alesha-pro/llm.asm) to NVIDIA's Kepler GPUs: eight GK210 GPUs on four Tesla K80 boards.** llm.asm is an LLM inference engine written in x86-64 assembly and hand-encoded NVIDIA GPU machine code (SASS), with no CUDA, no `libc` and no Python underneath. Upstream runs it on one RTX 3090. This fork aims to run the same engine, with the same GGUF model files, split by layers across all eight K80 GPUs: hardware that NVIDIA's current drivers and CUDA releases no longer support.
+
+The test system is four K80s in a Cubix Xpander Desktop Elite PCIe expander, attached to a Mac Pro 5,1 (two Westmere Xeons) running Proxmox VE, with all eight GPUs passed through to one Linux guest.
+
+Very little under the engine carries over from upstream:
+
+| | Upstream: RTX 3090 | This fork: Tesla K80 |
+|---|---|---|
+| GPU | 1 × Ampere (`sm_86`), 24 GiB, Tensor Cores | 8 × Kepler GK210 (`sm_37`), 12 GiB each, FP32 arithmetic only |
+| GPU machine code | 128-bit instructions with scheduling bits inside each one | 64-bit instructions, plus one scheduling word for every seven |
+| NVIDIA driver | R595 / R610, with GSP firmware | R470, the last driver for Kepler; no GSP |
+| Host CPU | AVX2, FMA and F16C required | Westmere: SSE4.2, no AVX |
+| Links between GPUs | — | all eight share one PCIe 2.0 x16 link |
+
+### Progress
+
+| Step | What | Status |
+|---|---|---|
+| 1 | Engine host code without AVX (`make SSE2=1`) | **Done** ([#2](https://github.com/dlworrell/llm.asm/pull/2)) |
+| 2 | Kepler assembler and disassembler (`sass-toolchain --arch SM37`), checked against NVIDIA's CUDA 11.4 `nvdisasm` | **In progress** |
+| 3 | `nvidia-gk210` build target and its CI job | Not started |
+| 4 | FP32 Kepler kernel pack (`kernels/sm37/`) | Not started |
+| 5 | Hardware validation of the eight GPUs | Waits for the hardware gate |
+| 6 | Driver path for R470 from a static Linux binary; first kernel on a GK210 | Waits for the hardware gate |
+| 7 | One model split by layers across the eight GPUs | Waits for the hardware gate |
+| 8 | Booting on Kepler with no OS (UEFI) | Last; research |
+
+**Hardware gate:** nothing has been powered yet. The cards are passively cooled. First come 3D-printed ducts with one HP fan per card, temperature sensors on an RP2040 fan controller, and a check of the expander's per-card power limit.
+
+### Where the record is kept
+
+- **[`00-engine/PORTING_SM37.md`](00-engine/PORTING_SM37.md)** is the plan and the record:
+  - §2: each step, and what was actually done for it;
+  - §6: the hardware gate;
+  - §7: every outside source used, with its licence and how it was used;
+  - §8: the **work log**, dated, with what was done, what failed and why, and the open decisions.
+- **Pull requests**, one per step. Each adds its work-log entry and updates the progress table above.
+- How the work is checked: CPU code is tested on an emulated Westmere CPU; GPU instruction encodings must decode back to the same instruction in NVIDIA's own disassembler. Nothing runs on the cards until the hardware gate is cleared.
+
+*The rest of this page is upstream's README, unchanged. Its numbers and instructions are for the RTX 3090, not the K80.*
+
+---
+
 <div align="center">
 
 # llm.asm
