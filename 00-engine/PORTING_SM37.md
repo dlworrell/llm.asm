@@ -1,6 +1,6 @@
 # NVIDIA Kepler (`sm37` / Tesla K80, PCI `10de:102d`) Port Plan
 
-**Status: step 1 done (PR #2, merged as `bfaacd8`: host code without AVX); steps 2–8 not started.** Nothing in this document has run on K80 hardware yet. §8 is the work log, and §7 credits every outside source used. Class numbers marked *header* are confirmed against NVIDIA's [`open-gpu-doc`](https://github.com/NVIDIA/open-gpu-doc) class headers; items marked *verify* are not yet confirmed. Both must still be confirmed on the card before code depends on them.
+**Status: step 1 done (PR #2, merged as `bfaacd8`: host code without AVX); step 2 in progress; steps 3–8 not started.** The progress table on the repository's front page (`README.md`) summarises this document. Nothing in this document has run on K80 hardware yet. §8 is the work log, and §7 credits every outside source used. Class numbers marked *header* are confirmed against NVIDIA's [`open-gpu-doc`](https://github.com/NVIDIA/open-gpu-doc) class headers; items marked *verify* are not yet confirmed. Both must still be confirmed on the card before code depends on them.
 
 Target system: four Tesla K80 boards (eight GK210 GPUs, 8 × 12 GiB) in a Cubix Xpander Desktop Elite Gen3, attached to an Apple Mac Pro 5,1 (two Westmere-EP Xeons, PCIe 2.0) that runs Proxmox VE. All eight GPUs are passed through with VFIO to one Linux guest. That guest is the machine every step below runs on.
 
@@ -31,7 +31,7 @@ The OS shell, TUI, GGUF streamer and HAL contract stay. Everything under them is
 
 ## 2. Order of work
 
-Each step is one focused PR (see `CONTRIBUTING.md`). Each PR adds an entry to the work log in §8, and lists in §7 any outside code, documentation or tool it drew on. Steps 1–4 need no GPU power and can start now. Steps 5 onward need the hardware gate in §6 cleared.
+Each step is one focused PR (see `CONTRIBUTING.md`). Each PR adds an entry to the work log in §8, lists in §7 any outside code, documentation or tool it drew on, and updates the progress table in `README.md`. Steps 1–4 need no GPU power and can start now. Steps 5 onward need the hardware gate in §6 cleared.
 
 ### Step 1 — Host baseline without AVX (`00-engine`): done for the dense engine (PR #2)
 
@@ -177,7 +177,7 @@ Nothing below is a dependency of a core binary (see `CONTRIBUTING.md`). **How it
 
 ## 8. Work log
 
-Newest last. Each K80 PR adds its entry here and updates §7.
+Newest last. Each K80 PR adds its entry here, updates §7, and updates the progress table in `README.md`.
 
 ### 2026-12-06
 
@@ -215,6 +215,14 @@ Newest last. Each K80 PR adds its entry here and updates §7.
 - **Merges.** The owner merged PR #1 (`906ddfb`, at `34282e1`) and squash-merged PR #2 (`bfaacd8`).
 - **Missed commits.** PR #1 was merged three minutes before its last two commits were pushed: this work log, the §7 credits, step 1's record, and the 2026-12-06 entries above. They were re-applied on top of `main` in PR #3, along with this entry.
 - **Step 1** is done, apart from an end-to-end run of an `SSE2=1` `asm-llm-gpu` on a GPU. That waits for the owner's test bench.
+- **Front page.** The owner pointed out that the repository's front page described only upstream's RTX 3090 work, and that this record was hard to find. `README.md` now opens with a section on the fork (PR #4):
+  - the goal;
+  - how the K80 differs from upstream's target;
+  - a progress table for the eight steps;
+  - where this record is kept.
+
+  Upstream's README follows it, unchanged. Every K80 PR now updates that table as well as this log.
+- **Step 2** has started; its PR adds its own entry.
 
 ### Open decisions
 
