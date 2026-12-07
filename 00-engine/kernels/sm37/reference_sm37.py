@@ -49,6 +49,27 @@ def rsqrt(x):
         return f32(ke.round_f32(np.where(x == 0, np.copysign(np.inf, x), 1.0 / np.sqrt(x))))
 
 
+def mufu(fn, x):
+    """MUFU as the emulator computes it: the float64 function of the input
+    with denormals flushed, rounded to FP32, with a denormal result flushed.
+    The K80's own MUFU is approximate (step 5 measures it)."""
+    u = ke.flush(bits(x))
+    x64 = f32(u).astype(np.float64)
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        v = {"EX2": np.exp2, "RCP": lambda t: 1.0 / t,
+             "SIN": np.sin, "COS": np.cos}[fn](x64)
+    return f32(ke.flush(ke.canonical(ke.round_f32(v))))
+
+
+def fmax(a, b):
+    """max.f32: the larger, or the other operand when one is NaN."""
+    return np.where(np.isnan(a), b, np.where(np.isnan(b), a, np.maximum(a, b))).astype(F32)
+
+
+def fmin(a, b):
+    return np.where(np.isnan(a), b, np.where(np.isnan(b), a, np.minimum(a, b))).astype(F32)
+
+
 def butterfly(v, offsets, combine):
     """v[..., 32], one value per lane: v[l] = combine(v[l], v[l ^ off]) for
     each offset in turn, as SHFL.BFLY and an add."""
@@ -92,11 +113,8 @@ def rmsnorm(x, w, eps, inv_dim, threads=256):
     return mul(mul(x, r), w)
 
 
-def matvec(q, s, x, y_old=None):
-    """k_matvec_q8_0: each pass, lane l takes the 8 weights from
-    256 * pass + 8 * l; two partial sums, a and b, alternate over the 8
-    products, and (a + b) * scale is added to the lane's sum with one FMA.
-    The warp then adds its 32 sums; add_res adds the old y last."""
+def matvec_lanes(q, s, x):
+    """The per-lane sums of k_matvec_q8_0 before its butterfly: [rows, 32]."""
     rows, k = q.shape
     acc = np.zeros((rows, 32), F32)
     lanes = np.arange(32)
@@ -111,7 +129,34 @@ def matvec(q, s, x, y_old=None):
             b = fma(qv[..., j + 1], xv[:, j + 1], b)
         scale = s[:, 8 * p + (lanes >> 2)].astype(F32)
         acc = fma(add(a, b), scale, acc)
-    y = butterfly(acc, (16, 8, 4, 2, 1), add)[:, 0]
+    return acc
+
+
+LOG2E_NEG = f32(0xbfb8aa3b)     # -log2(e), as the SM86 kernel rounds it
+
+
+def silu(g):
+    """g * 1 / (1 + 2^clamp(-g * log2(e), -80, 80)), as the SM86 kernel and
+    k_matvec_swiglu_q8_0 compute it: one MUFU.EX2 and one MUFU.RCP."""
+    t = fmin(fmax(mul(g, LOG2E_NEG), F32(-80.0)), F32(80.0))
+    return mul(g, mufu("RCP", add(mufu("EX2", t), F32(1.0))))
+
+
+def matvec_swiglu(qg, sg, qu, su, x):
+    """k_matvec_swiglu_q8_0: silu(gate row . x) * (up row . x), each dot
+    product as k_matvec_q8_0 forms it."""
+    g = butterfly(matvec_lanes(qg, sg, x), (16, 8, 4, 2, 1), add)[:, 0]
+    u = butterfly(matvec_lanes(qu, su, x), (16, 8, 4, 2, 1), add)[:, 0]
+    return mul(silu(g), u)
+
+
+def matvec(q, s, x, y_old=None):
+    """k_matvec_q8_0: each pass, lane l takes the 8 weights from
+    256 * pass + 8 * l; two partial sums, a and b, alternate over the 8
+    products, and (a + b) * scale is added to the lane's sum with one FMA
+    (matvec_lanes). The warp then adds its 32 sums; add_res adds the old y
+    last."""
+    y = butterfly(matvec_lanes(q, s, x), (16, 8, 4, 2, 1), add)[:, 0]
     return y if y_old is None else add(y, y_old)
 
 
