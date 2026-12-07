@@ -121,7 +121,7 @@ The engine `Makefile`:
 
 - `KERNEL_PACK` names a kernel pack with its own `Makefile`, and `verify-sass` then checks that pack instead of the engines' SASS;
 - new targets: `kernel-pack`, and `verify-sse2`, which scans the Linux binaries with `check_isa.py --profile sse2`;
-- the default target's six binaries are byte-identical to `main`'s.
+- the default target's six binaries are byte-identical to `main`'s. (Until PR #9, `llm-asm`'s symbol table was not; see the work log, 2026-12-07.)
 
 The checks, all in CI:
 
@@ -357,6 +357,15 @@ Newest last. Each K80 PR adds its entry here, updates §7, and updates the progr
 
     The last first passed unnoticed: no test kernel read `%nctaid`. `int_ops` now stores the launch geometry.
   - **CI.** Both jobs that run the toolchain tests install NumPy. The `engine-sm37` job runs the emulator tests with `ptxas`. They pass with Python 3.12 and NumPy 1.26.4, the versions on the runner, and with Python 3.13 and NumPy 2.5.
+- **Merges.** The owner merged PR #7 (`b830076`) and PR #8 (`700e256`), both as merge commits.
+- **Upstream contribution.** The owner asked for the finished work to go back to the upstream project, `alesha-pro/llm.asm`. Its `main` is still `4329d9d`, where this fork began. Its PR template accepts one feature per PR, so there are four branches on this fork, each based on `4329d9d`:
+  - `upstream/sse2-baseline`: the `SSE2=1` build (step 1);
+  - `upstream/sass-sm37`: the SM37 toolchain (step 2);
+  - `upstream/gk210-target`: the target and its kernel pack (step 3). It needs both of the above, so it carries a copy of the SSE2 change; open it after they merge;
+  - `upstream/sm37-emulator`: the emulator (step 4a). It needs only `upstream/sass-sm37`.
+
+  The fork's own record stays here: the README's fork section and this document are not in them. Upstream docs that pointed to this document now say what they need in place. Each branch passed the CI commands that can run without a GPU, and on each the default target's binaries are byte-identical to upstream's. The owner opens the upstream PRs; this session cannot, because it can attach only one repository named `llm.asm`.
+- **Correction.** Step 1 said the default target's six binaries are byte-identical to `main`'s. One was not: `llm-asm`'s code and data were identical, but its unstripped symbol table differed. The `SSE2=1` change added two macro calls to `pack_q8_row`, which the default build assembles too, and each macro call renumbers NASM's `..@` local labels further down the file. Preparing the upstream branches found it. PR #9 writes the default path's two copies out directly. All six binaries are now byte-identical to upstream `4329d9d`'s, and the `nvidia-gk210` outputs are unchanged.
 
 ### Open decisions
 
