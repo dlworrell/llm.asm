@@ -1,0 +1,23 @@
+# Hardware gate for the Tesla K80 test kit.
+# See 00-engine/PORTING_SM37.md, sections 4 and 6, and scripts/k80/README.md.
+#
+# While a Tesla K80 is on PCIe, the kit loads no NVIDIA driver and runs
+# no GPU test until every line below is filled in. Set the first two to
+# yes only when the owner's build plan clears them.
+fan_control_verified=no
+cubix_power_qualified=no
+#
+# Stop every test and switch the machine off when any GPU reaches this
+# temperature, in degrees C. It must be below the "GPU Slowdown Temp"
+# that nvidia-smi reports, and between 40 and 95.
+temp_limit_c=
+#
+# Power cap for each K80 GPU, in watts (nvidia-smi -pl). One K80 board
+# holds two GPUs.
+power_limit_w=
+#
+# The fan controller's USB serial port. The controller must print a line
+# that starts with OK at least every fan_heartbeat_s seconds (1 to 60),
+# and a line that starts with FAULT on any fault.
+fan_serial=/dev/ttyACM0
+fan_heartbeat_s=5
