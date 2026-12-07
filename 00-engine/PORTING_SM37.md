@@ -1,6 +1,6 @@
 # NVIDIA Kepler (`sm37` / Tesla K80, PCI `10de:102d`) Port Plan
 
-**Status: plan, not started.** Nothing in this document has run on K80 hardware yet. Class numbers marked *header* are confirmed against NVIDIA's [`open-gpu-doc`](https://github.com/NVIDIA/open-gpu-doc) class headers; items marked *verify* are not yet confirmed. Both must still be confirmed on the card before code depends on them.
+**Status: step 1 done (PR #2, merged as `bfaacd8`: host code without AVX); steps 2–8 not started.** Nothing in this document has run on K80 hardware yet. §8 is the work log, and §7 credits every outside source used. Class numbers marked *header* are confirmed against NVIDIA's [`open-gpu-doc`](https://github.com/NVIDIA/open-gpu-doc) class headers; items marked *verify* are not yet confirmed. Both must still be confirmed on the card before code depends on them.
 
 Target system: four Tesla K80 boards (eight GK210 GPUs, 8 × 12 GiB) in a Cubix Xpander Desktop Elite Gen3, attached to an Apple Mac Pro 5,1 (two Westmere-EP Xeons, PCIe 2.0) that runs Proxmox VE. All eight GPUs are passed through with VFIO to one Linux guest. That guest is the machine every step below runs on.
 
@@ -31,19 +31,34 @@ The OS shell, TUI, GGUF streamer and HAL contract stay. Everything under them is
 
 ## 2. Order of work
 
-Each step is one focused PR (see `CONTRIBUTING.md`). Steps 1–4 need no GPU power and can start now. Steps 5 onward need the hardware gate in §6 cleared.
+Each step is one focused PR (see `CONTRIBUTING.md`). Each PR adds an entry to the work log in §8, and lists in §7 any outside code, documentation or tool it drew on. Steps 1–4 need no GPU power and can start now. Steps 5 onward need the hardware gate in §6 cleared.
 
-### Step 1 — Host baseline without AVX (`00-engine`)
+### Step 1 — Host baseline without AVX (`00-engine`): done for the dense engine (PR #2)
 
-Today `SSE2=1` covers the CPU-only OS build (`make os`), and the top-level Makefile refuses `MODEL_ARCH=qwen35` with `SSE2=1`. The GPU engine's host code has no SSE path:
+Before this step, `SSE2=1` covered only the CPU-only OS build (`make os`); the GPU engine's host code needed AVX2 and F16C. PR #2 adds `make SSE2=1` to `kernels/sm86/dense`. It builds `asm-llm-gpu` with no instruction newer than SSE2, which is stricter than Westmere needs (Westmere also has SSE3 to SSE4.2).
 
-| File | AVX use | Needed |
+| File | AVX use before | In the `SSE2=1` build |
 |---|---|---|
-| `kernels/sm86/dense/gguf_loader.asm` | 23 `ymm` uses, `vcvtph2ps` (F16C) | SSE2 copy and an F16→F32 conversion without F16C |
-| `kernels/sm86/multi-arch/gguf_loader.asm` | 19 `ymm` uses, `vcvtph2ps` | same |
-| `kernels/sm86/dense/nvrm.asm` | 4 `ymm` uses | SSE2 copy |
+| `dense/gguf_loader.asm` | `ymm` row copies, the F32/F16 → Q8 row packer, `vcvtph2ps` / `vcvtps2ph` | Explicit SSE2 paths. The binary16 conversions are in `shared/f16_sse2.inc` and match F16C bit for bit. |
+| `shared/syscalls.asm`, `dense/gpu_model.asm`, `dense/main.asm`, `dense/sampling.asm` | Scalar VEX forms only | Lowered by `shared/sse2_compat.inc` |
+| `dense/nvrm.asm` | 32-byte `ymm` QMD copies, inside `%ifdef SASS_SM120` | Blackwell-only code, not assembled for `sm86` or `sm37`; no change needed |
+| `multi-arch/gguf_loader.asm` | 19 `ymm` uses, `vcvtph2ps` | **Not done.** Only needed if the MoE engine is ported to the K80. |
 
-Deliverable: an `SSE2=1` (or `X86_64_V2=1`) build of the `00-engine` host objects with no instruction the Westmere CPUs lack. Add a check for that to `verify-static`, so a later change cannot reintroduce AVX into the baseline build. Intel XED's `xed -i <elf> -chip-check WESTMERE` counts every instruction not valid on that chip; a VEX/EVEX scan with `objdump` is the fallback where XED is not installed. F16→F32 without F16C: integer shifts and masks on the half-precision fields (SSE2), with a 64 K-entry table as the simpler alternative to benchmark against.
+The checks, all run in CI:
+
+- `make verify-sse2`: `scripts/check_isa.py --profile sse2` on the binary;
+- `make test-sse2-westmere`: the loader, sampler and binary16 tests, natively and under `qemu-x86_64 -cpu Westmere`, where any AVX instruction faults. CI runs this target on `ubuntu-24.04`, because the C library on GitHub's Ubuntu 26.04 image uses AVX (see the work log);
+- `make test-sse2-parity`: the SSE2 and AVX2 loaders stage identical bytes from adversarial F32/F16 tensors.
+
+The default AVX2 build is unchanged.
+
+Changes from the original plan for this step:
+
+- The gate is the repository's own `check_isa.py --profile sse2`, not Intel XED's `-chip-check WESTMERE`. It was already in the repository, needs nothing installed, and is stricter. XED remains an option.
+- The binary16 conversion is exact SSE2 and integer code, so the 64 K-entry table alternative was not needed.
+- Runtime tests on an emulated Westmere CPU (QEMU user mode) were added; the plan did not have them.
+
+Still open: an end-to-end run of an `SSE2=1` `asm-llm-gpu` on a GPU the engine supports.
 
 ### Step 2 — Kepler SASS toolchain (`tools/sass-toolchain`)
 
@@ -82,7 +97,7 @@ In the guest, with driver 470.256.02 and CUDA 11.4.4 from the project archive:
 
 ### Step 6 — Linux-static R470 path (`nvrm`)
 
-- Derive the R470 ioctl ABI (escape codes, `NVOS21` / `NVOS54` / `NVOS33`-style structures, channel allocation parameters) from the kernel interface sources shipped in the 470.256.02 `.run` package, plus the stable class headers in `open-gpu-doc`. Gdev's NVRM back end shows the same ioctl sequence for Kepler-era drivers (read it as reference only; its licence is unclear). Confirm each structure size against a running R470 driver; the R595/R610 detection in `nvrm.asm` shows the pattern.
+- Derive the R470 ioctl ABI (escape codes, `NVOS21` / `NVOS54` / `NVOS33`-style structures, channel allocation parameters) from the kernel interface sources shipped in the 470.256.02 `.run` package, plus the stable class headers in `open-gpu-doc`. Gdev's NVRM back end (MIT) shows the same ioctl sequence for Kepler-era drivers; its driver ABI is from about 2013, so read it as a reference only. Confirm each structure size against a running R470 driver; the R595/R610 detection in `nvrm.asm` shows the pattern.
 - Kepler classes from §1. Submission writes `GP_PUT` to USERD instead of ringing a doorbell.
 - **M2 milestone:** the 256-thread smoke kernel (`out[tid] = tid * 3 + base`) on one GK210, with VRAM→sysmem readback.
 
@@ -125,19 +140,87 @@ No K80 is powered or loaded until the owner's build plan clears it:
 - the fan-control bench verification and release criteria (temperature sensing, PWM and tach, response to sensor and controller failure, safe shutdown);
 - qualification of the Cubix enclosure's per-card and connector power limits for a 300 W K80 (the enclosure guide lists 250 W per card).
 
-## 7. Prior work to reuse as reference
+## 7. Prior work and credits
 
-Nothing below becomes a dependency of a core binary (see `CONTRIBUTING.md`). Each is a reference for encodings, ABI or expected results.
+Nothing below is a dependency of a core binary (see `CONTRIBUTING.md`). **How it was used** says whether code or a technique was taken from a source, or the source was only read or planned; each PR updates it. Licences are as GitHub reports them for each repository, checked on 2026-12-06, unless the row says otherwise.
 
-| Project | What it provides | Used in |
-|---|---|---|
-| [NVIDIA/open-gpu-doc](https://github.com/NVIDIA/open-gpu-doc) | Official Kepler class headers: `cla1c0.h` + `cla1c0qmd.h` (compute, QMD v00_06), `cla16f.h` (GPFIFO, USERD layout), `cla0b5.h` (copy) | Steps 4, 6 |
-| Mesa nouveau `src/gallium/drivers/nouveau/codegen/nv50_ir_emit_gk110.cpp` (MIT) | A maintained GK110 instruction encoder, including scheduling words | Step 2 |
-| [envytools](https://github.com/envytools/envytools) (MIT) | `envydis`/`envyas -m gk110`, the `rnndb` register database, `nvbios` VBIOS decoder | Steps 2, 8 |
-| [xiuxiazhang/KeplerAs](https://github.com/xiuxiazhang/KeplerAs) (MIT), [PAA-NCIC/PPoPP2017_artifact](https://github.com/PAA-NCIC/PPoPP2017_artifact) | Kepler assembler derived from maxas; an SGEMM at 88% of peak with its scheduling analysis | Steps 2, 4 |
-| [dogkeeper886/ollama37](https://github.com/dogkeeper886/ollama37) (MIT) | K80-tested Ollama fork on CUDA 11.4; its issues record K80 q4_K/q6_K mat-vec bandwidth studies | Steps 4, 5 |
-| [babal35/llamacpp-kepler](https://github.com/babal35/llamacpp-kepler) (MIT) | llama.cpp for `sm_35`/`sm_37`, with dual-GK210 tensor split | Step 5 |
-| [joanbm/nvidia-470xx-linux-mainline](https://github.com/joanbm/nvidia-470xx-linux-mainline) | Keeps driver 470.256.02 building on current kernels | Step 5 (guest OS) |
-| [wilicc/gpu-burn](https://github.com/wilicc/gpu-burn) | Multi-GPU stress test; build with `COMPUTE=37` | Step 5, §6 |
-| [intelxed/xed](https://github.com/intelxed/xed) | `-chip-check WESTMERE` to prove the host build has no unsupported instructions | Step 1 |
-| [shinpei0208/gdev](https://github.com/shinpei0208/gdev) | Open CUDA driver/runtime with an NVRM (proprietary-driver) back end and Kepler support; licence unclear, so read only | Step 6 |
+### Kepler and NVIDIA
+
+| Source | Licence | What it provides | How it was used | Steps |
+|---|---|---|---|---|
+| [NVIDIA/open-gpu-doc](https://github.com/NVIDIA/open-gpu-doc) | MIT | Kepler class headers: `cla1c0.h` + `cla1c0qmd.h` (compute, QMD v00_06), `cla16f.h` (GPFIFO, USERD layout), `cla0b5.h` (copy) | **Read.** The class numbers, QMD version and `GPPut` offset in §1 come from these headers. | 4, 6 |
+| Mesa nouveau [`src/gallium/drivers/nouveau/codegen/nv50_ir_emit_gk110.cpp`](https://gitlab.freedesktop.org/mesa/mesa/-/blob/main/src/gallium/drivers/nouveau/codegen/nv50_ir_emit_gk110.cpp) | MIT | A maintained GK110 instruction encoder, including scheduling words | Located; not used yet | 2 |
+| [envytools/envytools](https://github.com/envytools/envytools) | MIT | `envydis` / `envyas -m gk110`, the `rnndb` register database, the `nvbios` VBIOS decoder | Not used yet | 2, 8 |
+| [xiuxiazhang/KeplerAs](https://github.com/xiuxiazhang/KeplerAs), [PAA-NCIC/PPoPP2017_artifact](https://github.com/PAA-NCIC/PPoPP2017_artifact) | MIT | Kepler assembler derived from maxas; an SGEMM at 88% of peak, with its scheduling analysis | Not used yet | 2, 4 |
+| [0xD0GF00D/DocumentSASS](https://github.com/0xD0GF00D/DocumentSASS) | MIT | Extracts the instruction and latency tables embedded in `nvdisasm` | Not used yet. Whether CUDA 11.4's `nvdisasm` still carries `sm_37` tables is unchecked. | 2 |
+| NVIDIA *Kepler GK110/GK210 Architecture Whitepaper* | NVIDIA publication | GK210 register-file and shared-memory sizes | Not used yet | 4 |
+| [dogkeeper886/ollama37](https://github.com/dogkeeper886/ollama37) | MIT | K80-tested Ollama fork on CUDA 11.4; issues #563, #567, #584 and #585 study K80 q4_K/q6_K mat-vec bandwidth | **Read** (issues) as the reference for step 4; planned baseline for step 5 | 4, 5 |
+| [babal35/llamacpp-kepler](https://github.com/babal35/llamacpp-kepler) | MIT | llama.cpp for `sm_35`/`sm_37`, with a dual-GK210 tensor split | Planned baseline for step 5 | 5 |
+| [benaiahehud/kepler-llama-community-patch](https://github.com/benaiahehud/kepler-llama-community-patch) | MIT | Hand-written Kepler (`sm_30`) mat-vec kernels for Q3_K to Q8_0 | Not used yet; ideas for step 4 | 4 |
+| [joanbm/nvidia-470xx-linux-mainline](https://github.com/joanbm/nvidia-470xx-linux-mainline) | None stated | Patches that keep driver 470.256.02 building on current kernels | Planned for the guest OS. Read what its new passthrough option does before enabling it. | 5 |
+| [wilicc/gpu-burn](https://github.com/wilicc/gpu-burn) | BSD-2-Clause | Multi-GPU stress test; build with `COMPUTE=37` | Planned | 5, §6 |
+| [shinpei0208/gdev](https://github.com/shinpei0208/gdev) | MIT (its README also says "All Rights Reserved") | Open CUDA driver and runtime, with an NVRM (proprietary-driver) back end and Kepler support | Not used yet; reference for the R470 ioctl sequence | 6 |
+| nouveau (Linux kernel) | Linux kernel; not checked per file | GK110/GK110B bring-up and open context-switch firmware; no GK210 support (kernel bug 209345) | **Read** for step 8's note that GK210 is unsupported | 8 |
+| [Multi2Sim/multi2sim](https://github.com/Multi2Sim/multi2sim) | GPL-3.0 | Kepler SASS disassembler and functional emulator (C++, last changed in 2019) | Candidate cross-check for a Kepler emulator; see the open decision in §8 | 2, 4 |
+
+### Host CPU (step 1) and emulation
+
+| Source | Licence | What it provides | How it was used | Steps |
+|---|---|---|---|---|
+| Fabian Giesen, [half→float variants](https://gist.github.com/rygorous/2144712) and [float→half variants](https://gist.github.com/rygorous/2156668) | Public domain; float→half also CC0 | Branch-free SSE2 binary16 conversion techniques | **Technique adapted** in `shared/f16_sse2.inc` (PR #2). The header of that file says what was taken and what differs. | 1 |
+| llm.asm's own `shared/sse2_compat.inc` and `scripts/check_isa.py` | MIT (this repository) | VEX→SSE2 lowering, and the SSE2 instruction scan, from the bare-metal OS's SSE2 build | **Reused and extended** in PR #2 | 1 |
+| [QEMU](https://www.qemu.org/) | GPL-2.0 | The `q35` machine; user mode with `-cpu Westmere`; TCG emulation of AVX | **Used** for step 1's emulated-CPU tests (a test dependency only). `q35` is the VM machine type in §3. | 1, §3 |
+| [intelxed/xed](https://github.com/intelxed/xed) | Apache-2.0 | `-chip-check WESTMERE` | Planned for step 1, not used: `check_isa.py --profile sse2` covers it and is stricter | 1 |
+| Intel SDE | Closed source, free download | Emulates newer instructions for one process | Considered in §3; not used | §3 |
+| [jeremistderechte/pytorch-kepler-wheels](https://github.com/jeremistderechte/pytorch-kepler-wheels) | Not checked | PyTorch wheels for `sm_35`, built without AVX2 | Surveyed; not needed | — |
+| Open GPU hardware designs: [MIAOW](https://github.com/VerticalResearchGroup/miaow) (BSD-3-Clause, Verilog), [Vortex](https://github.com/vortexgpgpu/vortex) (Apache-2.0, Verilog), FlexGrip / FlexGripPlus (licence not checked) | See row | GPU RTL that runs on simulators or FPGAs | Surveyed for Verilog emulation; not applicable. They implement AMD Southern Islands, RISC-V and G80-era NVIDIA instruction sets, not Kepler. | — |
+
+## 8. Work log
+
+Newest last. Each K80 PR adds its entry here and updates §7.
+
+### 2026-12-06
+
+- **Plan.** Read the owner's build plan for the Cubix enclosure: the hardware, the VM layout, and the cooling and power holds. Wrote this plan in PR #1 (commit `4382d8e`).
+- **Upstream.** The fork's `main` matched upstream `alesha-pro/llm.asm` at `4329d9d`, so there was nothing to merge. A note asking the upstream maintainer whether they want the K80 work offered upstream, step by step, was drafted for the owner to send; it has not been sent yet.
+- **Prior-work survey.** Searched GitHub for Kepler and K80 work, and for Intel CPU emulation options for this host (§3, §7). Commit `34282e1`:
+  - confirmed the Kepler class numbers against NVIDIA's `open-gpu-doc` headers;
+  - corrected the QMD version from a guessed v01_07 to v00_06 (`cla1c0qmd.h`);
+  - recorded that `GPPut` stays at USERD offset `0x8C`, as on Ampere.
+- **Step 1: host code without AVX.** PR #2, described under step 1 in §2. Its branch commits are `0646339` and `755a4b5`, plus the CI fix `8cb100d` below; it was squash-merged into `main` as `bfaacd8`. Verified on an AVX2 + F16C host and under QEMU's Westmere CPU model:
+  - the `SSE2=1` `asm-llm-gpu` has 9234 instructions and none newer than SSE2;
+  - the loader, sampler and binary16 tests pass natively and on the emulated Westmere CPU. The default AVX2 build fails there with illegal-instruction faults.
+  - the SSE2 and AVX2 loaders stage identical bytes: 60 runs, 17 244 160 bytes of adversarial F32/F16 data;
+  - the binary16 conversions match F16C on all 65 536 inputs one way and all 2³² inputs the other way;
+  - a deliberately broken copy of the conversions fails every test;
+  - the default build and every other target are byte-identical to `main`.
+- **Corrections.**
+  - Step 1's table listed `dense/nvrm.asm` as needing work; its `ymm` copies are Blackwell-only (`SASS_SM120`).
+  - `multi-arch/gguf_loader.asm` is not covered by PR #2.
+  - The prior-work survey marked gdev's licence as unclear; GitHub reports its licence file as MIT.
+- **Step 1 CI on Ubuntu 26.04.** PR #2's CI job failed although every check passed locally on Ubuntu 24.04. The Actions logs cannot be read from the agent's environment, so two temporary commits on PR #2's branch wrote the toolchain versions and the failing output as check-run annotations, which can be read (`e113ce4`, `35b922f`; reverted in `e5f5a92`).
+  - GitHub's `ubuntu-latest` is now Ubuntu 26.04.1: NASM 3.01, binutils 2.46, Python 3.14, QEMU 10.2, on a Xeon 6973P.
+  - On that image the `SSE2=1` build, the ISA scan, the native tests and the AVX2 parity check pass. So does the static loader under emulation. NASM 3.01 needed no change.
+  - What failed: the runner's own dynamic loader (`ld-linux-x86-64.so.2`) executes AVX instructions at start-up (`vpxor xmm0, xmm0, xmm0`, then `vmovdqu` stores of `ymm0`). It was found by reading the faulting address from QEMU's core file and searching the runner's libraries for those bytes. So nothing dynamically linked can start on an emulated pre-AVX CPU there, not even `/bin/true`. That includes the `python3` that loads the sampler and binary16 test libraries. Every AVX-less CPU model tried (Nehalem to Haswell) fails the same way. Ubuntu 26.04 publishes an `amd64v3` (AVX2-baseline) variant of its archive, and the runner's loader behaves like that variant; which one the image installs was not checked.
+  - Fix (`8cb100d`): the emulated-CPU tests run in their own CI job on `ubuntu-24.04`. The scan and parity check stay on `ubuntu-latest`. `make test-sse2-westmere` first checks that `/bin/true` runs under emulation, and stops with an explanation if it doesn't. Both jobs' commands were run in a fresh clone before pushing.
+  - For the K80 host: whatever Linux runs the engine must have a baseline (`amd64`, not `amd64v3`) userspace if its programs are dynamically linked. The engine itself is static and does not depend on this.
+- **Cooling hardware (owner).** The owner is printing air ducts for the HP 489848-001 / 532149-001 fan modules, one per card, with sensors wired to the RP2040 controller (openCUDA #38), and setting up the eSATA RAID enclosure and Proxmox passthrough. A search of Thingiverse, Printables, Cults3D and MakerWorld found no duct made for the Cubix Xpander Desktop Elite or for this fan. Candidate starting points, not yet used, so not yet in §7:
+  - Yellow571's [40 mm fan adapter for the Tesla K80](https://www.thingiverse.com/thing:6353081) (CC BY-SA 4.0, marked work in progress);
+  - justinschmitt's [40 mm ultra-compact Tesla shroud](https://cults3d.com/en/3d-model/gadget/nvidia-tesla-p40-p100-v100-k80-m40-fan-shroud-duct-for-40mm-fan-ultra-compact) (paid; turns the fan 90° above the card).
+  - The fan inside the module, a Delta GFB0412EHS, is 40 × 40 × 56 mm, deeper than the 40 × 20 and 40 × 28 mm fans those designs assume. Cubix rates the enclosure for cards up to 267 mm, the K80's length, so the space beyond the card end has to be measured first.
+- **Hardware gate (§6).** Not cleared; nothing has been powered.
+
+### 2026-12-07
+
+- **Merges.** The owner merged PR #1 (`906ddfb`, at `34282e1`) and squash-merged PR #2 (`bfaacd8`).
+- **Missed commits.** PR #1 was merged three minutes before its last two commits were pushed: this work log, the §7 credits, step 1's record, and the 2026-12-06 entries above. They were re-applied on top of `main` in PR #3, along with this entry.
+- **Step 1** is done, apart from an end-to-end run of an `SSE2=1` `asm-llm-gpu` on a GPU. That waits for the owner's test bench.
+
+### Open decisions
+
+- **Emulating Kepler before the hardware is cleared.** The owner asked about using Verilog to run the assembler's output on an emulated Kepler.
+  - Verilog cannot run on the K80, which is fixed silicon.
+  - No public Kepler RTL exists, and the open GPU designs in §7 implement other instruction sets.
+  - A functional model would catch arithmetic, addressing, predicate and `SHFL` errors in the step 4 kernels. It would not check the scheduling control words, whose timings NVIDIA never published, nor the R470 driver path. Instruction encodings are already checked against `nvdisasm`.
+  - Recommendation: a Python functional emulator of the instructions llm.asm emits, in `tools/sass-toolchain`, cross-checked against Multi2Sim. Verilog only if an FPGA build becomes a goal of its own.
+  - Waiting for the owner's decision.
