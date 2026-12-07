@@ -75,7 +75,7 @@ make iso MODEL=/path/to/Qwen3.5-0.8B-Q8_0.gguf TARGET=<your-target>
 - **ISA (`SM89`):** 100% binary-compatible with all 158 existing `SM86` kernels (verified 0 errors via `nvdisasm -b SM89`).
 
 ### NVIDIA Kepler (`SM37` — Tesla K80)
-- **In progress (step 1 of 8 done: host code without AVX; step 2, the Kepler SASS toolchain, under way):** no GSP, driver R470, no usermode doorbell, 64-bit SASS with scheduling control words, and no Tensor Cores; the host CPUs it targets have no AVX. See [`PORTING_SM37.md`](PORTING_SM37.md) for the plan, the work log and credits.
+- **In progress (steps 1 and 2 of 8 done: host code without AVX, and the Kepler SASS toolchain):** no GSP, driver R470, no usermode doorbell, 64-bit SASS with scheduling control words, and no Tensor Cores; the host CPUs it targets have no AVX. See [`PORTING_SM37.md`](PORTING_SM37.md) for the plan, the work log and credits.
 
 ### NVIDIA Blackwell (`SM120` — RTX 5090 / 5080)
 - **Boot & GSP:** Uses **GSP-FMC** (direct RISC-V boot on GSP without SEC2 `BooterLoad`), compute class `0xCEC0` (`BLACKWELL_COMPUTE_B`; `0xCD97` is the 3D class), copy class `0xCAB5`, and QMD v05_00.
