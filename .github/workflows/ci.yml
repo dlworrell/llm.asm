@@ -102,7 +102,9 @@ jobs:
         env:
           PTXAS_SM37: ${{ runner.temp }}/cuda114/ptxas
         run: python3 -B -m unittest -v test_kepler_emu
-      - name: Build TARGET=nvidia-gk210; static, no AVX; kernel pack tests and nvdisasm check
+      - name: Build TARGET=nvidia-gk210; static, no AVX; kernel pack tests (vs ptxas, on the emulator) and nvdisasm check
+        env:
+          PTXAS_SM37: ${{ runner.temp }}/cuda114/ptxas
         run: |
           make -C 00-engine TARGET=nvidia-gk210 verify-static verify-sse2
           make -C 00-engine/kernels/sm37 test
