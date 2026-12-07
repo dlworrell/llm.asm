@@ -28,7 +28,7 @@ jobs:
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends nasm binutils
+          sudo apt-get install -y --no-install-recommends nasm binutils python3-numpy
       - name: Build static Linux targets and verify SM86 kernels
         run: make -C 00-engine verify-static verify-sass
       - name: Test SASS codec and instruction hazards
@@ -75,7 +75,7 @@ jobs:
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends nasm binutils
+          sudo apt-get install -y --no-install-recommends nasm binutils python3-numpy
       - name: Fetch CUDA 11.4.152 nvdisasm and ptxas
         run: |
           base=https://developer.download.nvidia.com/compute/cuda/redist
@@ -97,6 +97,11 @@ jobs:
           NVDISASM_SM37: ${{ runner.temp }}/cuda114/nvdisasm
           PTXAS_SM37: ${{ runner.temp }}/cuda114/ptxas
         run: python3 -B -m unittest -v test_toolchain.KeplerTests
+      - name: Test the SM37 emulator on SASS that ptxas compiles, against NumPy
+        working-directory: 00-engine/tools/sass-toolchain
+        env:
+          PTXAS_SM37: ${{ runner.temp }}/cuda114/ptxas
+        run: python3 -B -m unittest -v test_kepler_emu
       - name: Build TARGET=nvidia-gk210; static, no AVX; kernel pack tests and nvdisasm check
         run: |
           make -C 00-engine TARGET=nvidia-gk210 verify-static verify-sse2
