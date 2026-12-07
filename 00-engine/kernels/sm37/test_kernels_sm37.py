@@ -39,9 +39,10 @@ except ImportError:          # NumPy is missing: the emulator tests skip
 
 PTXAS = os.environ.get("PTXAS_SM37")
 STEP_4B = ["k_embed_dequant", "k_rmsnorm", "k_matvec_q8_0", "k_argmax_p1", "k_argmax_p2"]
-STEP_4C = ["k_matvec_swiglu_q8_0", "k_matvec_q8_0_4w"]
+STEP_4C = ["k_matvec_swiglu_q8_0", "k_matvec_q8_0_4w", "k_fused_qk_rope_gqa"]
 # Static shared memory of each kernel, in bytes: what the host passes at launch.
-SHARED = {"k_rmsnorm": 36, "k_argmax_p1": 64, "k_matvec_q8_0_4w": 16}
+SHARED = {"k_rmsnorm": 36, "k_argmax_p1": 64, "k_matvec_q8_0_4w": 16,
+          "k_fused_qk_rope_gqa": 9856}
 
 
 def kernels(obj):
@@ -148,6 +149,14 @@ class KernelPackTests(unittest.TestCase):
                      "K_LDS_128 R2, R4, 0x0, 0x20",              # quad not 4-aligned
                      "K_LDS_128 R252, R4, 0x0, 0x20",            # quad reaches RZ
                      "K_SHL_I R0, R1, 0x80000, 0x20",            # signed 20-bit immediate
+                     "K_IMUL_C0 R0, R1, 0x19e, 0x20",            # unaligned constant offset
+                     "K_ICMP_EQ_C0 R0, R1, 0x8000, R2, 0x20",
+                     "K_ISETP_GE_U32_AND_I P0, PT, R0, 0x80000, PRED_PT, 0x20",
+                     "K_FMNMX R0, R1, R2, 16, 0x20",             # source predicate
+                     "K_ST_E_64 R2, 0x0, R5, 0x20",              # odd value pair
+                     "K_LD_E_128 R2, R4, 0x0, 0x20",             # quad not 4-aligned
+                     "K_LDG_E_64_P R1, R4, 0x20",                # odd destination pair
+                     "K_STS_64 R0, 0x0, R3, 0x20",               # odd value pair
                      "K_EXIT 0x2e\nK_PACK_END"]:         # group left open
             with self.subTest(body=body):
                 if "K_PACK_END" not in body:
@@ -268,6 +277,59 @@ class KernelRunTests(unittest.TestCase):
                 w64 = q.astype(np.float64) * np.repeat(s.astype(np.float64), 32, axis=1)
                 exact = w64 @ x + (y_old[:rows] if add_res else 0)
                 np.testing.assert_allclose(got, exact, rtol=1e-4, atol=1e-4 * np.sqrt(k))
+
+    def fused_attention(self, n_heads, n_kv, max_seq, pos, has_norm, rng):
+        """Run k_fused_qk_rope_gqa once; check it against the replica bit for
+        bit, the KV cache it leaves, and attention in float64."""
+        group = n_heads // n_kv
+        recip = -(-65536 // group)
+        f = lambda *shape: rng.standard_normal(shape).astype(np.float32)
+        q, k, v = f(n_heads, 128), f(n_kv, 128), f(n_kv, 128)
+        q_norm, k_norm = 1 + 0.1 * f(128), 1 + 0.1 * f(128)
+        k_cache, v_cache = f(n_kv, max_seq, 128), f(n_kv, max_seq, 128)
+        angle = np.arange(max_seq)[:, None] * 1e6 ** (-np.arange(64) / 64)
+        cos, sin = np.cos(angle).astype(np.float32), np.sin(angle).astype(np.float32)
+        scale, eps, inv = np.float32(128 ** -0.5), np.float32(1e-6), np.float32(1 / 128)
+        mem = ke.Memory()
+        out = mem.put(np.full((n_heads + 1) * 128, 77.0, np.float32))
+        ptrs = [mem.put(a) for a in (q, k, v, q_norm, k_norm, k_cache, v_cache, cos, sin)]
+        state = mem.put(np.array([0xdead, pos, 0xdead, 0xdead], np.uint32))
+        self.launch("k_fused_qk_rope_gqa", (n_heads,), (512,),
+                    struct.pack("<11QIIfffII", out, *ptrs, state, max_seq * 512, recip,
+                                scale, eps, inv, group, has_norm), mem)
+        got = mem.get(out, np.float32, (n_heads + 1) * 128).reshape(-1, 128)
+        np.testing.assert_array_equal(got[n_heads], 77.0)           # nothing past the heads
+        got = got[:n_heads]
+        want, want_k, want_v = ref.fused_qk_rope_gqa(q, k, v, q_norm, k_norm, k_cache, v_cache,
+                                                     cos, sin, pos, recip, group, scale, eps,
+                                                     inv, has_norm)
+        self.assertBits(got, want)
+        self.assertBits(mem.get(ptrs[5], np.float32, k_cache.size).reshape(k_cache.shape), want_k)
+        self.assertBits(mem.get(ptrs[6], np.float32, v_cache.size).reshape(v_cache.shape), want_v)
+        np.testing.assert_array_equal(want_v[:, pos], v)            # the cache now holds V at pos
+        # float64: norm, RoPE, softmax over the cache and the new K and V.
+        def norm_rope(x, w):
+            x = x.astype(np.float64)
+            if has_norm:
+                x = x / np.sqrt((x ** 2).mean() + 1e-6) * w
+            c, s = cos[pos].astype(np.float64), sin[pos].astype(np.float64)
+            return np.concatenate([x[:64] * c - x[64:] * s, x[64:] * c + x[:64] * s])
+        for h in range(n_heads):
+            g = h // group
+            keys = np.vstack([k_cache[g, :pos], norm_rope(k[g], k_norm)])
+            vals = np.vstack([v_cache[g, :pos], v[g]])
+            score = keys @ norm_rope(q[h], q_norm) / np.sqrt(128)
+            p = np.exp(score - score.max())
+            np.testing.assert_allclose(got[h], p @ vals / p.sum(), rtol=1e-4, atol=1e-5)
+
+    def test_fused_qk_rope_gqa(self):
+        """pos 0 (only the new K and V), fewer positions than warps, several
+        passes of the 16 warps, groups of 1, 2 and 4 heads, and no Q/K norm."""
+        rng = np.random.default_rng(8)
+        for n_heads, n_kv, max_seq, pos, has_norm in ((2, 1, 4, 0, 1), (4, 2, 16, 5, 1),
+                                                      (4, 4, 48, 47, 1), (8, 2, 40, 33, 0)):
+            with self.subTest(n_heads=n_heads, n_kv=n_kv, pos=pos, has_norm=has_norm):
+                self.fused_attention(n_heads, n_kv, max_seq, pos, has_norm, rng)
 
     def argmax(self, logits):
         """Run both argmax kernels; check k_argmax_p1's block winners and
