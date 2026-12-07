@@ -23,7 +23,7 @@ The K80 differs from the `sm86`/`sm89` targets in every layer that `PORTING_GPU.
 | SASS encoding | 128-bit instructions with inline scheduling | **64-bit instructions**, plus one 64-bit scheduling control word ahead of every seven instructions |
 | Matrix hardware | HMMA / IMMA Tensor Cores | **None.** No Tensor Cores, no `DP4A`, no native FP16 arithmetic. FP32 `FFMA` only. |
 | Per-GPU memory | up to 24 GiB, 936 GB/s (3090) | 12 GiB GDDR5, 240 GB/s; 8 GPUs = 96 GiB |
-| Interconnect | one GPU | 8 GPUs share **one PCIe 2.0 x16 uplink** (~6–8 GB/s). No NVLink. Peer-to-peer is unlikely to work inside the VFIO guest. |
+| Interconnect | one GPU | 8 GPUs share **one PCIe 2.0 x16 uplink** (~6–8 GB/s). No NVLink. The two GPUs of a board also share that board's own PCIe switch. Peer-to-peer is unlikely to work inside the VFIO guest (step 5 measures it). |
 
 The OS shell, TUI, GGUF streamer and HAL contract stay. Everything under them is new: an SSE host baseline, an R470 driver path, a Kepler SASS toolchain and a Kepler kernel pack.
 
@@ -155,7 +155,7 @@ Expected ceiling per GPU: about 240 GB/s divided by the bytes of weights read pe
 In the guest, with driver 470.256.02 and CUDA 11.4.4 from the project archive:
 
 1. `nvidia-smi -q`: all eight GPUs, PCIe link width and generation, VBIOS versions, ECC state, temperatures and power limits.
-2. CUDA 11.4 samples: `deviceQuery`, `bandwidthTest`, `p2pBandwidthLatencyTest`. Record whether peer access works inside VFIO; the design must not depend on it.
+2. CUDA 11.4 samples: `deviceQuery`, `bandwidthTest`, `p2pBandwidthLatencyTest`. Record whether peer access works inside VFIO, and the latency of a small transfer with and without it, for two GPUs on the same board and for two GPUs on different boards. The design must not depend on peer access. The option at the end of step 7 is decided by these numbers.
 3. A reference engine for tokens per second and output parity: `ollama37` (a maintained Ollama fork whose CI runs on a K80, CUDA 11.4 + GCC 10) or `llamacpp-kepler` (llama.cpp built for `sm_35`/`sm_37`), both built without AVX for this host.
 4. Load and thermal qualification with `gpu-burn` built with `COMPUTE=37`, as part of the cooling release criteria in §6, before any engine runs for long.
 
@@ -171,7 +171,17 @@ If the R470 ABI proves too costly to reproduce, a temporary path through the CUD
 
 - Assign contiguous layer ranges to each GPU in proportion to free VRAM; only the activation vector crosses between GPUs, staged through host memory.
 - Load weights once over the shared uplink (about 15 s for 96 GiB at ~6 GB/s).
-- No tensor parallelism. Its per-layer all-reduce traffic would saturate the shared PCIe 2.0 link.
+- A layer split adds memory, not speed. When decoding one sequence only one GPU works at a time, so tokens per second stay near one GPU's ceiling (step 4), now for a larger model.
+- No tensor parallelism across boards. It needs two exchanges per layer for every token, each involving every GPU in the split, and across boards they cross the shared PCIe 2.0 uplink. When decoding, each exchange is small and its cost is the wait. In prefill, the data grows with the number of tokens processed at once.
+
+**Option: split each layer across a board's two GPUs.** To be decided with step 5's measurements.
+
+- Split each layer's attention by heads and its MLP by its hidden dimension. Each GPU of the pair then holds half of every layer's weights and half of its KV cache. The two exchange partial sums twice per layer: after the attention output projection and after the MLP down projection. Each exchange is one vector, 16 KB for a model 4096 wide.
+- Each GPU reads half the weights per token, so decoding can approach twice one GPU's speed. The cost is two exchange waits per layer. For example, a board holding 40 layers and 20 GB of weights spends about 83 ms per token reading them. The split saves about 42 ms and adds 80 exchanges, so it pays while one exchange takes less than about 0.5 ms.
+- The exchanges should stay on the board's own PCIe switch, which needs peer access between the pair inside the VFIO guest. Without it, they go through host memory and each wait is longer; the same estimate decides.
+- The model's KV-head count must be even, or both GPUs keep a copy of the KV heads they share.
+- Combined with the layer split, each board holds a range of layers and its two GPUs split each of them. Only the activation vector crosses between boards, as above.
+- Reference: the dual-GK210 tensor split in `llamacpp-kepler` (§7), measured on this machine in step 5.
 
 ### Step 8 — Bare metal (last)
 
@@ -195,7 +205,7 @@ R470 has no GSP, so a bare-metal driver must initialise the GPU itself: VBIOS de
 
 - CUDA 12 or later: they do not support `sm_37`.
 - Any `sm86` kernel reused on Kepler: the ISA is different.
-- Tensor parallelism across the shared uplink.
+- Tensor parallelism across boards, over the shared uplink. Within a board, see the option in step 7.
 
 ## 6. Hardware gate
 
@@ -220,7 +230,7 @@ Nothing below is a dependency of a core binary (see `CONTRIBUTING.md`). **How it
 | NVIDIA CUDA 11.4.152 `nvdisasm` and `ptxas`, from the redistributable archives `cuda_nvdisasm` and `cuda_nvcc` | NVIDIA CUDA EULA (proprietary; free download) | The last disassembler and compiler that support `sm_37` | **Used as test tools** (PR #5): `ptxas` compiled the reference kernels, and `nvdisasm` checks every encoding. They are downloaded by CI and by whoever runs the tests; neither is committed, linked or shipped. `k_smoke` in `kernels/sm37/` copies the instructions and schedule bytes `ptxas` emits for the smoke kernel (PR #6). | 2, 3 |
 | NVIDIA *Kepler GK110/GK210 Architecture Whitepaper* | NVIDIA publication | GK210 register-file and shared-memory sizes | Not used yet | 4 |
 | [dogkeeper886/ollama37](https://github.com/dogkeeper886/ollama37) | MIT | K80-tested Ollama fork on CUDA 11.4; issues #563, #567, #584 and #585 study K80 q4_K/q6_K mat-vec bandwidth | **Read** (issues) as the reference for step 4; planned baseline for step 5 | 4, 5 |
-| [babal35/llamacpp-kepler](https://github.com/babal35/llamacpp-kepler) | MIT | llama.cpp for `sm_35`/`sm_37`, with a dual-GK210 tensor split | Planned baseline for step 5 | 5 |
+| [babal35/llamacpp-kepler](https://github.com/babal35/llamacpp-kepler) | MIT | llama.cpp for `sm_35`/`sm_37`, with a dual-GK210 tensor split | Planned baseline for step 5. Its tensor split is the reference for step 7's same-board option. | 5, 7 |
 | [benaiahehud/kepler-llama-community-patch](https://github.com/benaiahehud/kepler-llama-community-patch) | MIT | Hand-written Kepler (`sm_30`) mat-vec kernels for Q3_K to Q8_0 | Not used yet; ideas for step 4 | 4 |
 | [joanbm/nvidia-470xx-linux-mainline](https://github.com/joanbm/nvidia-470xx-linux-mainline) | None stated | Patches that keep driver 470.256.02 building on current kernels | Planned for the guest OS. Read what its new passthrough option does before enabling it. | 5 |
 | [wilicc/gpu-burn](https://github.com/wilicc/gpu-burn) | BSD-2-Clause | Multi-GPU stress test; build with `COMPUTE=37` | Planned | 5, §6 |
@@ -308,6 +318,11 @@ Newest last. Each K80 PR adds its entry here, updates §7, and updates the progr
   - **Negative controls.** A wrong base word in the `S2R` macro fails both byte comparisons, and each bad operand stops NASM with its own message.
   - **Unchanged targets.** The default target's six binaries are byte-identical to `66e1700`'s.
   - **CI.** The job's new commands were run in a fresh clone before pushing.
+- **Merge.** The owner merged PR #6 (`e90900c`).
+- **Plan: a board's two GPUs.** The owner asked whether a K80's two GPUs work like two CPUs in SMP. They do not. Each GK210 is its own PCIe device with its own 12 GiB, peer access over PCIe is the only way into the other's memory, and nothing spreads work across the pair. The owner then asked for splitting each layer across a board's two GPUs to be added to the plan (PR #7):
+  - It is an option at the end of step 7, decided by step 5's measurements.
+  - Step 5 now measures peer access and small-transfer latency separately for GPUs on the same board and on different boards.
+- **Correction.** Step 7 said tensor parallelism's per-layer traffic would saturate the shared uplink. When decoding, each exchange is one small vector, so the cost is the wait for each of the two exchanges per layer, not bandwidth. Step 7 now says so.
 
 ### Open decisions
 
