@@ -1,6 +1,6 @@
 # NVIDIA Kepler (`sm37` / Tesla K80, PCI `10de:102d`) Port Plan
 
-**Status: step 1 done (PR #2, merged as `bfaacd8`: host code without AVX); step 2 done (PR #5: the Kepler SASS toolchain); step 3 done (PR #6: the `nvidia-gk210` target and its kernel pack); step 4 in progress (PR #8: an emulator to test the kernels on; PR #13: the first inference kernels, on that emulator); step 5's test image is built and rehearsed without a GPU (PR #11), and its tests wait for §6; steps 6–8 not started.** The progress table on the repository's front page (`README.md`) summarises this document. Nothing in this document has run on K80 hardware yet. §8 is the work log, and §7 credits every outside source used. Class numbers marked *header* are confirmed against NVIDIA's [`open-gpu-doc`](https://github.com/NVIDIA/open-gpu-doc) class headers; items marked *verify* are not yet confirmed. Both must still be confirmed on the card before code depends on them.
+**Status: step 1 done (PR #2, merged as `bfaacd8`: host code without AVX); step 2 done (PR #5: the Kepler SASS toolchain); step 3 done (PR #6: the `nvidia-gk210` target and its kernel pack); step 4 in progress (PR #8: an emulator to test the kernels on; PR #13: the first inference kernels, on that emulator); step 5's test image is built and rehearsed without a GPU (PR #11), and its tests wait for §6; steps 6–8 not started. Step 6 now plans a second route, through the open nouveau driver, and an option to read the whole stack in Ghidra follows step 8 (PR #12).** The progress table on the repository's front page (`README.md`) summarises this document. Nothing in this document has run on K80 hardware yet. §8 is the work log, and §7 credits every outside source used. Class numbers marked *header* are confirmed against NVIDIA's [`open-gpu-doc`](https://github.com/NVIDIA/open-gpu-doc) class headers; items marked *verify* are not yet confirmed. Both must still be confirmed on the card before code depends on them.
 
 Target system: four Tesla K80 boards (eight GK210 GPUs, 8 × 12 GiB) in a Cubix Xpander Desktop Elite Gen3, attached to an Apple Mac Pro 5,1 (two Westmere-EP Xeons, PCIe 2.0) that runs Proxmox VE. All eight GPUs are passed through with VFIO to one Linux guest. That guest is the machine every step below runs on.
 
@@ -194,6 +194,22 @@ Progress:
 
 If the R470 ABI proves too costly to reproduce, a temporary path through the CUDA driver API is out of scope for `main` (see `CONTRIBUTING.md`) and belongs in a fork.
 
+**Second route: nouveau, the open kernel driver.** Planned on 2026-12-07 at the owner's request (PR #12). Which route step 6 takes is decided after step 5.
+
+- **Why.** Everything that drives the card would then be open source: nouveau in the kernel, the firmware it loads into the GPU, and llm.asm. llm.asm would submit work through nouveau's DRM interface (`include/uapi/drm/nouveau_drm.h`) instead of reproducing R470's ioctl structures from a closed driver. Mesa's Kepler compute launch (`nve4_compute.c`, MIT) shows the push-buffer sequence and the launch descriptor.
+- **nouveau does not drive a K80 today.** It has no entry for GK210's chip number, `0x0f2`, and stops with "unknown chipset (0f22d0a1)" (kernel bug 209345). That is still so in the kernel's `master` branch on 2026-12-07.
+  - The patch attached to the bug adds an `nvf2` entry copied from GK110B's (`nvf1`). It never got past BAR setup on the reporter's Thunderbolt enclosure, and was not merged.
+  - GK210 has a larger register file and more shared memory per SMX than GK110B, so the graphics engine's context setup may need GK210's own values. Only the card can tell.
+- **What nouveau lacks for the K80:**
+  - **No power cap.** nouveau reports power through hwmon, but read-only: it cannot set a limit (`nouveau_hwmon.c`). Under nouveau the guard (§4) reads temperatures from hwmon, and the temperature limit and the fan controller are the only margins. §6 must clear running without a cap before this route touches a card.
+  - **Clocks.** nouveau starts the GPU at the VBIOS's boot clocks. Whether it can raise GK210's clocks is unknown, so memory bandwidth may stay well below 240 GB/s.
+- **Steps:**
+  - **N1 (no GPU needed).** The `nvf2` patch, applied to the test image's kernel, and nouveau built for it. Like NVIDIA's modules, nouveau stays outside `/lib/modules`, so only the kit loads it, after the gate. A boot entry chooses nouveau instead of NVIDIA's driver. It is rehearsed without a GPU, like the rest of the image.
+  - **N2 (after §6).** Load nouveau on one GK210. Record how far its set-up gets, the clocks, and the bandwidth of a copy-engine transfer, beside R470's numbers from step 5.
+  - **N3.** The M2 milestone above: the smoke kernel, launched by llm.asm through nouveau's DRM interface.
+  - If N2 shows that the context setup needs GK210's own values, they come from the card running R470. nouveau's established method is to trace the driver's register writes (Linux's `mmiotrace`, decoded with envytools' `demmio`), not to disassemble it. That still examines NVIDIA's driver, so it waits for the open decision in §8.
+- **Upstream.** A working GK210 entry is offered to the nouveau maintainers. It is prepared in this fork, and the owner sends it, by e-mail to the nouveau and dri-devel lists, as kernel patches are sent.
+
 ### Step 7 — Eight GPUs: layer split
 
 - Assign contiguous layer ranges to each GPU in proportion to free VRAM; only the activation vector crosses between GPUs, staged through host memory.
@@ -212,7 +228,30 @@ If the R470 ABI proves too costly to reproduce, a temporary path through the CUD
 
 ### Step 8 — Bare metal (last)
 
-R470 has no GSP, so a bare-metal driver must initialise the GPU itself: VBIOS devinit scripts, PMU, and the FECS/GPCCS context-switch firmware. The K80 VBIOS has no UEFI GOP. nouveau does **not** support GK210: it reports the K80 as an unknown chipset (kernel bug 209345), so its GK110/GK110B code is a starting point, not a working reference. This is research-scale work and starts only after steps 1–7 are verified.
+R470 has no GSP, so a bare-metal driver must initialise the GPU itself: VBIOS devinit scripts, PMU, and the FECS/GPCCS context-switch firmware. The K80 VBIOS has no UEFI GOP. nouveau does **not** support GK210: it reports the K80 as an unknown chipset (kernel bug 209345), so its GK110/GK110B code is a starting point, not a working reference, unless step 6's second route makes it one. This is research-scale work and starts only after steps 1–7 are verified.
+
+### Option across the steps: the whole stack in Ghidra
+
+The owner asked on 2026-12-07 for a way to disassemble the full software stack in Ghidra, the NSA's reverse-engineering suite (Apache-2.0). One Ghidra project would hold every layer that runs, each with its own processor module, so that a launch can be followed from the host code into the kernel it starts.
+
+| Layer | Whose code | Ghidra processor module | In the option |
+|---|---|---|---|
+| `llm-asm` and its driver code (`nvrm.asm`, or its nouveau calls on step 6's second route) | llm.asm (MIT) | x86-64, built in | **Yes** (G1) |
+| The SM37 kernel pack, `kernels/sm37` | llm.asm (MIT) | `SASS:LE:64:SM35`, from ghidra-rare (MIT) | **Yes** (G1), checked against `kepler.py` |
+| nouveau and Mesa | Open source (GPL-2.0, MIT) | x86-64 | Read as source. Ghidra only for a built module, when debugging |
+| The firmware nouveau loads into the GPU's Falcon microcontrollers (context switching, power management) | nouveau (MIT), built from its source | Falcon, from ghidra-rare (ISC) | **Yes**, with step 6's second route (G2) |
+| The K80's VBIOS, read from the card | NVIDIA | x86 and Falcon; envytools' `nvbios` decodes its tables | On the owner's machine only; nothing from it is committed or published |
+| NVIDIA's driver 470 (`nvidia.ko`'s closed core, `libcuda`, `libnvidia-ml`), the CUDA runtime, `ptxas` and `nvdisasm` | NVIDIA (proprietary) | x86-64 and Falcon | **No**, unless the owner decides otherwise (open decision in §8). Their licences forbid reverse engineering, decompiling and disassembling them |
+
+- **The SASS module.** ghidra-rare's README says it was built the way `kepler.py` was: by flipping bits of instruction words and reading `nvdisasm`'s text, with no NVIDIA documentation and no third-party disassembler code. Its Kepler language covers `sm_35` and `sm_37` and decodes 99.29 % of its 3,780 Kepler test words. It needs Ghidra 12.1.4 and Java 21.
+- **G1 (now; no GPU).** Ghidra and the module, at pinned versions checked against their hashes, run headless (`analyzeHeadless`).
+  - They load the built `llm-asm` and the kernel pack into one project, and disassemble every word of the pack and of the toolchain's random test set (every form, in random encodings).
+  - Each instruction's text must match `kepler.py`'s, apart from Ghidra's spelling: no space after a comma, absolute branch targets, and floating-point immediates in hex.
+  - Mismatches are fixed in the module and offered to ghidra-rare: prepared here, opened by the owner.
+  - Ghidra is large, so this is a CI job started by hand, not one that runs on every PR.
+- **G2 (with step 6's second route).** nouveau's firmware for Kepler, built from source, joins the project as Falcon code.
+- **The emulator stays the reference** for what the kernels compute. The SASS module gives real meaning to only part of the instruction set; `SHFL`, `MUFU`, conversions and barriers are opaque calls in it.
+- **Nothing NVIDIA ships goes into the repository**, and no Ghidra project that holds NVIDIA code is published.
 
 ---
 
@@ -262,7 +301,7 @@ Nothing below is a dependency of a core binary (see `CONTRIBUTING.md`). **How it
 |---|---|---|---|---|
 | [NVIDIA/open-gpu-doc](https://github.com/NVIDIA/open-gpu-doc) | MIT | Kepler class headers: `cla1c0.h` + `cla1c0qmd.h` (compute, QMD v00_06), `cla16f.h` (GPFIFO, USERD layout), `cla0b5.h` (copy) | **Read.** The class numbers, QMD version and `GPPut` offset in §1 come from these headers. | 4, 6 |
 | Mesa nouveau [`src/gallium/drivers/nouveau/codegen/nv50_ir_emit_gk110.cpp`](https://gitlab.freedesktop.org/mesa/mesa/-/blob/main/src/gallium/drivers/nouveau/codegen/nv50_ir_emit_gk110.cpp) | MIT | A maintained GK110 instruction encoder, including scheduling words | Located; not used. Step 2 did not need it: envytools and `nvdisasm` were enough. | 2 |
-| [envytools/envytools](https://github.com/envytools/envytools) | MIT | `envydis` / `envyas -m gk110`, the `rnndb` register database, the `nvbios` VBIOS decoder | **Read** (`envydis/gk110.c`, at `f102b82`): the starting point for the SM37 field positions and opcodes in `kepler.py` (PR #5). Every field was then confirmed with CUDA 11.4 `nvdisasm`. No code was copied. The forms added in PRs #8 and #13 came from the same `nvdisasm` probe, without envytools. | 2, 8 |
+| [envytools/envytools](https://github.com/envytools/envytools) | MIT | `envydis` / `envyas -m gk110`, the `rnndb` register database, the `nvbios` VBIOS decoder, and `demmio`, which decodes traces of a driver's register writes | **Read** (`envydis/gk110.c`, at `f102b82`): the starting point for the SM37 field positions and opcodes in `kepler.py` (PR #5). Every field was then confirmed with CUDA 11.4 `nvdisasm`. No code was copied. The forms added in PRs #8 and #13 came from the same `nvdisasm` probe, without envytools. `nvbios` and `demmio` are planned for step 6's second route (PR #12). | 2, 6, 8 |
 | [xiuxiazhang/KeplerAs](https://github.com/xiuxiazhang/KeplerAs), [PAA-NCIC/PPoPP2017_artifact](https://github.com/PAA-NCIC/PPoPP2017_artifact) | MIT | Kepler assembler derived from maxas; an SGEMM at 88% of peak, with its scheduling analysis | **Read** (KeplerAs at `74786bb`) for its notation of the schedule bytes and its reading of their bits, recorded as unverified in the toolchain README (PR #5). No code was copied. The SGEMM is still a reference for step 4. | 2, 4 |
 | [0xD0GF00D/DocumentSASS](https://github.com/0xD0GF00D/DocumentSASS) | MIT | Extracts the instruction and latency tables embedded in `nvdisasm` | Not used yet. Whether CUDA 11.4's `nvdisasm` still carries `sm_37` tables is unchecked. | 2 |
 | NVIDIA CUDA 11.4.152 `nvdisasm` and `ptxas`, from the redistributable archives `cuda_nvdisasm` and `cuda_nvcc` | NVIDIA CUDA EULA (proprietary; free download) | The last disassembler and compiler that support `sm_37` | **Used as test tools** (PR #5): `ptxas` compiled the reference kernels, and `nvdisasm` checks every encoding. They are downloaded by CI and by whoever runs the tests; neither is committed, linked or shipped. `k_smoke` in `kernels/sm37/` copies the instructions and schedule bytes `ptxas` emits for the smoke kernel (PR #6). `ptxas` is also the reference for the emulator (PR #8): it compiles `sm37_semantics.ptx`, and the emulator's results for its SASS must match NumPy's evaluation of the PTX. It compiled the step 4b kernels from `kernels_sm37.ptx` (PR #13); the pack copies their instructions and schedule bytes, and its tests hold it to `ptxas`'s bytes. | 2, 3, 4 |
@@ -274,8 +313,20 @@ Nothing below is a dependency of a core binary (see `CONTRIBUTING.md`). **How it
 | [joanbm/nvidia-470xx-linux-mainline](https://github.com/joanbm/nvidia-470xx-linux-mainline) | None stated | Patches that keep driver 470.256.02 building on current kernels | Not needed for the step 5 test image: Debian's package builds for Debian 12's 6.1 kernel. Still planned for a guest OS with a newer kernel. Read what its new passthrough option does before enabling it. | 5 |
 | [wilicc/gpu-burn](https://github.com/wilicc/gpu-burn) | BSD-2-Clause | Multi-GPU stress test; build with `COMPUTE=37` | Planned; not in the step 5 test image yet | 5, §6 |
 | [shinpei0208/gdev](https://github.com/shinpei0208/gdev) | MIT (its README also says "All Rights Reserved") | Open CUDA driver and runtime, with an NVRM (proprietary-driver) back end and Kepler support | Not used yet; reference for the R470 ioctl sequence | 6 |
-| nouveau (Linux kernel) | Linux kernel; not checked per file | GK110/GK110B bring-up and open context-switch firmware; no GK210 support (kernel bug 209345) | **Read** for step 8's note that GK210 is unsupported | 8 |
+| nouveau (Linux kernel) | Linux kernel; not checked per file | GK110/GK110B bring-up and open context-switch firmware; no GK210 support (kernel bug 209345) | **Read** for step 8's note that GK210 is unsupported. Read again in PR #12 for step 6's second route: `nvkm/engine/device/base.c` (no entry for chip `0x0f2`) and `nouveau_hwmon.c` (power readings only), at `master` on 2026-12-07. To be patched in N1. | 6, 8 |
+| [Kernel bug 209345](https://bugzilla.kernel.org/show_bug.cgi?id=209345) and its attached patch | None stated | nouveau's error on a K80, and an untested `nvf2` entry copied from GK110B's | **Read** (PR #12); the starting point for N1 | 6 |
+| Mesa nouveau [`src/gallium/drivers/nouveau/nvc0/nve4_compute.c`](https://gitlab.freedesktop.org/mesa/mesa/-/blob/main/src/gallium/drivers/nouveau/nvc0/nve4_compute.c) | MIT | Kepler compute launches through nouveau: the push buffer and the launch descriptor | Planned reference for N3 | 6 |
 | [Multi2Sim/multi2sim](https://github.com/Multi2Sim/multi2sim) | GPL-3.0 | Kepler SASS disassembler and functional emulator (C++, last changed in 2019) | Not used. The open decision in §8 suggested it as a cross-check for the emulator. PR #8 checks the emulator against `ptxas`'s compilation of PTX instead, which needs no second simulator. Multi2Sim was neither built nor run. | — |
+
+### Ghidra option (§2, after step 8)
+
+Licences are as each project states them, read on 2026-12-07.
+
+| Source | Licence | What it provides | How it was used | Steps |
+|---|---|---|---|---|
+| [NationalSecurityAgency/ghidra](https://github.com/NationalSecurityAgency/ghidra) 12.1.4 | Apache-2.0 | Disassembler and decompiler, run headless with `analyzeHeadless` | Planned for G1 | 4, 6 |
+| [aleph-void/ghidra-rare](https://github.com/aleph-void/ghidra-rare), its `SASS` module | MIT (its `LICENSE`) | `SASS:LE:64:SM35`: Kepler SASS (`sm_35`, `sm_37`), built clean-room from `nvdisasm`'s output | **README read** (PR #12); planned for G1 | 4 |
+| ghidra-rare's Falcon module, first written as [marysaka/ghidra_falcon](https://github.com/marysaka/ghidra_falcon) | ISC, as ghidra-rare's README states | NVIDIA Falcon microcontroller code, versions 0 and 3–6 | Planned for G2 | 6 |
 
 ### Host CPU (step 1) and emulation
 
@@ -435,6 +486,16 @@ Newest last. Each K80 PR adds its entry here, updates §7, and updates the progr
   - **CI.** A separate workflow, `k80-live`, runs when `scripts/k80/` changes: the unit tests, then the image build and the rehearsal. It uploads the rehearsal's text results, never the image.
   - **Not tested.** Nothing on hardware: no K80, no fan controller, no Proxmox guest, no UTM. The guard's trips are tested only against stubs.
   - **UTM's CPU flags.** The owner, setting up UTM, asked which CPU flags to force for the Mac Pro 5,1. None: the Westmere model already has SSE to SSE4.2, SSSE3, POPCNT, AES-NI and PCLMULQDQ. Forcing a flag the Mac Pro lacks, such as AMD's `sse4a`, would let the rehearsal pass with code the Mac Pro cannot run. `scripts/k80/README.md` now says so.
+- **Merge.** The owner merged PR #11 (`b72103c`).
+- **Plan: nouveau as a second driver route, and Ghidra (PR #12).** Asked whether to plan nouveau beside R470 for step 6, the owner said they are interested, and asked for an option to disassemble the full software stack in Ghidra. Step 6 now has the second route, and §2 ends with the Ghidra option.
+  - **Findings:**
+    - nouveau's `master` (read on 2026-12-07) still has no entry for chip `0x0f2`, so it rejects GK210 as kernel bug 209345 describes. The bug's patch copies GK110B's entry and was never merged.
+    - nouveau's hwmon power files are read-only, so under nouveau there is no power cap. The plan now says §6 must clear running without one before that route touches a card.
+    - The test image cannot load nouveau today, so the gate holds. Debian builds nouveau as a module, the image carries only the modules in `modules.boot` and what they depend on, and it has no udev to load modules for a device it finds.
+    - A Ghidra processor module for Kepler SASS exists (ghidra-rare, MIT). Its README says it was built from `nvdisasm`'s output by flipping bits, as `kepler.py` was. A Falcon module exists too (ISC).
+  - **NVIDIA's own binaries** stay out of the Ghidra option for now: their licences forbid disassembling them. That is an open decision for the owner, below.
+  - Nothing was built or run for this PR.
+- **Merge.** The owner merged PR #12 (`21c2b53`).
 - **Step 4b: the first inference kernels.** PR #13, described under step 4 in §2. The owner said to start step 4b, and to add to the plan a check that runs the whole pack as the host will (4e, the virtual K80).
   - **Method.** Each kernel was written in PTX (`kernels_sm37.ptx`), compiled with `ptxas` 11.4, and run on the emulator against a NumPy replica until the two agreed bit for bit. A new script, `sass2nasm.py`, then wrote each kernel's SASS as macro calls, with branch targets as labels. The pack equals `ptxas`'s bytes, and `nvdisasm` agrees with every word.
   - **Macros.** 48 new macros in `sass_sm37.inc`, one per form the kernels use. Each checks its operands, including that a 64-bit pair starts at an even register and a 128-bit quad at a multiple of 4, below `RZ`. A new test kernel uses every macro with edge-case operands, and each of 32 bad operands stops NASM; each was checked once for its own error message.
@@ -463,3 +524,8 @@ Newest last. Each K80 PR adds its entry here, updates §7, and updates the progr
   - A functional model would catch arithmetic, addressing, predicate and `SHFL` errors in the step 4 kernels. It would not check the scheduling control words, whose timings NVIDIA never published, nor the R470 driver path. Instruction encodings are already checked against `nvdisasm`.
   - Recommendation: a Python functional emulator of the instructions llm.asm emits, in `tools/sass-toolchain`, cross-checked against Multi2Sim. Verilog only if an FPGA build becomes a goal of its own.
   - The owner said to go ahead with step 4, and the emulator was built in Python, checked against `ptxas` rather than Multi2Sim (§7).
+- **Examining NVIDIA's own binaries. Open.** The owner asked for the full software stack in Ghidra (§2, after step 8). Every layer llm.asm needs is in that option except NVIDIA's driver 470, the CUDA runtime and CUDA's tools.
+  - NVIDIA's licences for these forbid reverse engineering, decompiling and disassembling them. Whether the law where the owner lives allows it anyway, for example to make other software work with the card, is a legal question for the owner, not a technical one.
+  - What only NVIDIA's driver knows that the plan may need: GK210's context-setup values and clock settings, for step 6's second route. nouveau's established way to learn those is to trace the running driver's register writes. That needs no disassembly, but it still examines NVIDIA's driver.
+  - Recommendation: no disassembly of NVIDIA's binaries. The second route with G1 and G2 covers the rest of the stack with open code. Decide on the trace only if N2 shows it is needed.
+  - If the owner decides otherwise: the work happens on the owner's own machine, never in CI. The only thing that reaches this repository is facts needed to drive the card, written in our own words.
