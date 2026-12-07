@@ -61,16 +61,21 @@ jobs:
         working-directory: 00-engine/kernels/sm86/dense
         run: make verify-sse2 test-sse2-westmere
 
-  # The SM37 (Tesla K80) SASS toolchain against NVIDIA's own tools. CUDA 11.4
-  # is the last release that targets sm_37. Only nvdisasm and ptxas are
+  # The Tesla K80 target (nvidia-gk210, SM37): its kernel pack and host
+  # programs, and the SM37 SASS toolchain, against NVIDIA's own tools. CUDA
+  # 11.4 is the last release that targets sm_37. Only nvdisasm and ptxas are
   # downloaded, from NVIDIA's redistributable archives, pinned by the SHA-256
   # in NVIDIA's redistrib_11.4.4.json. Nothing needs a GPU.
   engine-sm37:
-    name: 00-engine SM37 toolchain vs CUDA 11.4 nvdisasm and ptxas
+    name: 00-engine nvidia-gk210 (K80) and SM37 toolchain vs CUDA 11.4
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nasm binutils
       - name: Fetch CUDA 11.4.152 nvdisasm and ptxas
         run: |
           base=https://developer.download.nvidia.com/compute/cuda/redist
@@ -92,6 +97,11 @@ jobs:
           NVDISASM_SM37: ${{ runner.temp }}/cuda114/nvdisasm
           PTXAS_SM37: ${{ runner.temp }}/cuda114/ptxas
         run: python3 -B -m unittest -v test_toolchain.KeplerTests
+      - name: Build TARGET=nvidia-gk210; static, no AVX; kernel pack tests and nvdisasm check
+        run: |
+          make -C 00-engine TARGET=nvidia-gk210 verify-static verify-sse2
+          make -C 00-engine/kernels/sm37 test
+          make -C 00-engine TARGET=nvidia-gk210 verify-sass NVDISASM="$RUNNER_TEMP/cuda114/nvdisasm"
 
   # Pure toolchain check: every phase assembles and links. No model needed.
   build:
