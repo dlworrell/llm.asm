@@ -48,6 +48,9 @@ MACROS = {
     0xdb60000000000002: ("K_ISETP_GE_U32_AND", "PQABR"),
     0x5b60000000000002: ("K_ISETP_GE_U32_AND_C0", "PQAKR"),
     0xe2c0000000000002: ("K_FADD", "DAB"),
+    0xc2c0000000000001: ("K_FADD_I", "DAF"),
+    0x2000000000000002: ("K_FMUL32I", "DAG"),
+    0xc300000000000001: ("K_FMNMX_I", "DAFR"),
     0xe340000000000002: ("K_FMUL", "DAB"),
     0xcc00000000000002: ("K_FFMA", "DABC"),
     0x8c00000000000002: ("K_FFMA_R_C0", "DACK"),
@@ -55,6 +58,9 @@ MACROS = {
     0xdda1000000000002: ("K_FSETP_GT_OR", "PQABR"),
     0xdd90000000000002: ("K_FSETP_EQ_AND", "PQABR"),
     0x8400000002800002: ("K_MUFU_RSQ", "DA"),
+    0x8400000001000002: ("K_MUFU_EX2", "DA"),
+    0x8400000002000002: ("K_MUFU_RCP", "DA"),
+    0xe480040000000002: ("K_RRO_EX2", "DB"),
     0xe5c000000000a802: ("K_I2F_F32_S32", "DB"),
     0xe5c0000000008802: ("K_I2F_F32_S8", "DB0"),
     0xe5c0100000008802: ("K_I2F_F32_S8", "DB1"),
@@ -68,6 +74,7 @@ MACROS = {
     0x600310bd7f800001: ("K_LDG_E_128_T", "DA"),
     0x6002908d7f800001: ("K_LDG_E_64_T", "DA"),
     0x600110867f800001: ("K_LDG_E_U16_P", "DA"),
+    0x600110857f800001: ("K_LDG_E_U16_T", "DA"),
     0x600090857f800001: ("K_LDG_E_S8_T", "DA"),
     0x7a60000000000002: ("K_LDS", "DAO"),
     0x7ae0000000000002: ("K_STS", "AOD", {22: "K_STS_S"}),
@@ -100,7 +107,9 @@ def operand(key, n, labels):
         return number(signed(n, 14) * 4)
     if key == "I":
         return number(signed(n, 20))
-    if key in "LN":
+    if key == "F":
+        return f"{n << 12:#x}"        # the FP32 immediate's top 20 bits
+    if key in "LNG":
         return f"{n:#x}"
     if key in "E":
         return number(signed(n, 32))

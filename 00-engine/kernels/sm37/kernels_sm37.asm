@@ -16,8 +16,9 @@
 ;   4. k_matvec_q8_0     y (+)= W x, Q8_0 weights, FP32 x and y
 ;   5. k_argmax_p1       per-block argmax of the logits
 ;   6. k_argmax_p2       argmax of the 64 block winners
+;   7. k_matvec_swiglu_q8_0  silu(W_gate x) * (W_up x), Q8_0 weights
 ;
-; Kernels 2-6 are step 4b. Each was written in PTX first (kernels_sm37.ptx),
+; Kernels 2-6 are step 4b, and kernel 7 onwards step 4c. Each was written in PTX first (kernels_sm37.ptx),
 ; compiled with CUDA 11.4 ptxas -arch=sm_37, and its SASS transcribed here
 ; with sass2nasm.py: the instructions and schedule bytes are ptxas's, and
 ; test_kernels_sm37.py checks the bytes against ptxas when PTXAS_SM37 is set
@@ -43,6 +44,7 @@ global k_rmsnorm
 global k_matvec_q8_0
 global k_argmax_p1
 global k_argmax_p2
+global k_matvec_swiglu_q8_0
 
 sass_kernels_start:
 
@@ -491,6 +493,164 @@ k_argmax_p2:
     K_MOV_C0               R3, 0x14c, 0x28
     K_ST_E                 R2, 0x8, R6, 0x04
     K_EXIT                 0x2e
+    K_END_KERNEL
+
+    K_ALIGN 256
+
+; ----------------------------------------------------------------------------
+; k_matvec_swiglu_q8_0(u64 out, u64 w_gate, u64 x, u32 M, u32 K,
+;                      u32 row_stride, u32 unused, u64 w_up)   (step 4c)
+;   params: out 0x140, w_gate 0x148, x 0x150, M 0x158, K 0x15c,
+;           row_stride 0x160, unused 0x164, w_up 0x168
+;   out[row] = silu(w_gate[row] . x) * (w_up[row] . x), Q8_0 rows sharing
+;   row_stride, K % 256 == 0; silu(g) = g / (1 + 2^clamp(-g log2 e, -80, 80))
+;   One warp per row: grid = ceil(M / 4), block = 128, no shared memory
+; ----------------------------------------------------------------------------
+k_matvec_swiglu_q8_0:
+    K_MOV_C0               R1, 0x44, 0x30
+    K_S2R                  R17, SR_TID_X, 0x23
+    K_S2R                  R3, SR_CTAID_X, 0x24
+    K_SHF_R                R0, R17, 0x5, RZ, 0x28
+    K_IMAD_I               R0, R3, 0x4, R0, 0x28
+    K_ISETP_GE_U32_AND_C0  P0, PT, R0, 0x158, PRED_PT, 0x2c
+    K_EXIT                 0x2e, PRED_P0
+    K_MOV_C0               R4, 0x160, 0x04
+    K_LOP32I_AND           R17, R17, 0x1f, 0x20
+    K_MOV32I               R13, 0x20, 0x04
+    K_MOV_C0               R27, 0x15c, 0x22
+    K_MOV                  R26, RZ, 0x04
+    K_MOV                  R24, RZ, 0x24
+    K_IMAD_U32_CC_R_C0     R20, R0, R4, 0x148, 0x20
+    K_SHR_U32_I            R2, R17, 0x2, 0x28
+    K_PRMT_I               R27, RZ, 0x765, R27, 0x04
+    K_ISCADD_C0            R2, R2, 0x15c, 0x1, 0x22
+    K_IMAD_U32_HI_X_R_C0   R23, R0, R4, 0x14c, 0x23
+    K_IMAD_U32_CC_R_C0     R22, R0, R4, 0x168, 0x2c
+    K_IMAD_U32_HI_X_R_C0   R4, R0, R4, 0x16c, 0x20
+    K_ISCADD_CC_C0         R12, R17, 0x150, 0x5, 0x2c
+    K_IMAD_U32_HI_X_R_C0   R13, R17, R13, 0x154, 0x23
+    K_IMAD_U32_CC_I        R16, R17, 0x8, R20, 0x2c
+    K_IMAD_U32_HI_X_I      R19, R17, 0x8, R23, 0x23
+    K_IMAD_U32_CC_I        R18, R17, 0x8, R22, 0x2c
+    K_IMAD_U32_HI_X_I      R21, R17, 0x8, R4, 0x20
+    K_IADD_CC              R20, R2, R20, 0x2c
+    K_IADD_X               R23, RZ, R23, 0x20
+    K_IADD_CC              R22, R2, R22, 0x2c
+    K_IADD_X               R25, RZ, R4, 0x2f
+.L_0118:
+    K_IADD32I_CC           R8, R12, 0x10, 0x04
+    K_MOV                  R2, R16, 0x20
+    K_MOV                  R3, R19, 0x04
+    K_MOV                  R4, R18, 0x20
+    K_MOV                  R5, R21, 0x21
+    K_MOV                  R28, R20, 0x04
+    K_MOV                  R29, R23, 0x20
+    K_MOV                  R30, R22, 0x04
+    K_MOV                  R31, R25, 0x27
+    K_IADD_X               R9, RZ, R13, 0x04
+    K_LDG_E_64_T           R2, R2, 0x20
+    K_LDG_E_64_T           R14, R4, 0x20
+    K_LDG_E_128_T          R4, R12, 0x20
+    K_LDG_E_128_T          R8, R8, 0x20
+    K_LDG_E_U16_T          R28, R28, 0x20
+    K_LDG_E_U16_P          R29, R30, 0x31
+    K_IADD32I_CC           R12, R12, 0x400, 0x04
+    K_IADD32I              R27, R27, 0xffffffff, 0x28
+    K_ISETP_NE_AND         P0, PT, R27, RZ, PRED_PT, 0x23
+    K_IADD_X               R13, RZ, R13, 0x04
+    K_IADD32I_CC           R16, R16, 0x100, 0x2c
+    K_IADD_X               R19, RZ, R19, 0x04
+    K_IADD32I_CC           R18, R18, 0x100, 0x2c
+    K_IADD_X               R21, RZ, R21, 0x04
+    K_IADD32I_CC           R20, R20, 0x10, 0x2c
+    K_IADD_X               R23, RZ, R23, 0x20
+    K_IADD32I_CC           R22, R22, 0x10, 0x2c
+    K_IADD_X               R25, RZ, R25, 0x20
+    K_TEXDEPBAR            0x5, 0xc2
+    K_I2F_F32_S8           R30, R2, 1, 0x20
+    K_TEXDEPBAR            0x4, 0x23
+    K_I2F_F32_S8           R31, R2, 0, 0x04
+    K_PRMT_I               R35, RZ, 0xfff7, R14, 0x23
+    K_I2F_F32_S8           R32, R2, 2, 0x04
+    K_PRMT_I               R2, RZ, 0xfff7, R2, 0x21
+    K_TEXDEPBAR            0x3, 0x23
+    K_I2F_F32_S8           R37, R14, 0, 0x23
+    K_FMUL                 R30, R5, R30, 0x04
+    K_I2F_F32_S32          R2, R2, 0x20
+    K_FMUL                 R31, R4, R31, 0x22
+    K_I2F_F32_S8           R36, R14, 1, 0x23
+    K_FMUL                 R40, R4, R37, 0x04
+    K_I2F_F32_S32          R35, R35, 0x20
+    K_FFMA                 R30, R7, R2, R30, 0x04
+    K_PRMT_I               R2, RZ, 0xfff7, R3, 0x22
+    K_FFMA                 R31, R6, R32, R31, 0x04
+    K_I2F_F32_S8           R34, R3, 1, 0x23
+    K_FMUL                 R36, R5, R36, 0x04
+    K_I2F_F32_S8           R33, R3, 0, 0x23
+    K_PRMT_I               R4, RZ, 0xfff7, R15, 0x04
+    K_I2F_F32_S8           R39, R14, 2, 0x21
+    K_TEXDEPBAR            0x2, 0x23
+    K_I2F_F32_S8           R5, R15, 0, 0x04
+    K_FFMA                 R30, R9, R34, R30, 0x23
+    K_FFMA                 R7, R7, R35, R36, 0x04
+    K_I2F_F32_S32          R2, R2, 0x23
+    K_FFMA                 R6, R6, R39, R40, 0x04
+    K_I2F_F32_S8           R3, R3, 2, 0x23
+    K_FFMA                 R31, R8, R33, R31, 0x04
+    K_I2F_F32_S32          R4, R4, 0x20
+    K_FFMA                 R2, R11, R2, R30, 0x22
+    K_I2F_F32_S8           R14, R15, 1, 0x20
+    K_FFMA                 R6, R8, R5, R6, 0x22
+    K_I2F_F32_S8           R15, R15, 2, 0x20
+    K_FFMA                 R3, R10, R3, R31, 0x20
+    K_TEXDEPBAR            0x1, 0x23
+    K_FFMA                 R7, R9, R14, R7, 0x20
+    K_F2F_F32_F16          R28, R28, 0x21
+    K_FFMA                 R6, R10, R15, R6, 0x20
+    K_FADD                 R3, R3, R2, 0x20
+    K_TEXDEPBAR            0x0, 0x23
+    K_FFMA                 R7, R11, R4, R7, 0x23
+    K_F2F_F32_F16          R29, R29, 0x04
+    K_FFMA                 R26, R3, R28, R26, 0x24
+    K_FADD                 R6, R6, R7, 0x28
+    K_FFMA                 R24, R6, R29, R24, 0x04
+    K_BRA                  .L_0118, 0x2e, PRED_P0
+    K_SHFL_BFLY_I          PT, R3, R26, 0x10, 0x1f, 0x20
+    K_ISETP_NE_AND         P0, PT, R17, RZ, PRED_PT, 0x36
+    K_FADD                 R2, R26, R3, 0x20
+    K_SHFL_BFLY_I          PT, R3, R24, 0x10, 0x1f, 0x27
+    K_SHFL_BFLY_I          PT, R4, R2, 0x8, 0x1f, 0x2f
+    K_FADD                 R3, R24, R3, 0x27
+    K_FADD                 R5, R2, R4, 0x20
+    K_SHFL_BFLY_I          PT, R4, R3, 0x8, 0x1f, 0x27
+    K_SHFL_BFLY_I          PT, R6, R5, 0x4, 0x1f, 0x2f
+    K_FADD                 R4, R3, R4, 0x27
+    K_FADD                 R6, R5, R6, 0x20
+    K_SHFL_BFLY_I          PT, R7, R4, 0x4, 0x1f, 0x27
+    K_SHFL_BFLY_I          PT, R8, R6, 0x2, 0x1f, 0x2f
+    K_FADD                 R7, R4, R7, 0x27
+    K_FADD                 R8, R6, R8, 0x20
+    K_SHFL_BFLY_I          PT, R2, R7, 0x2, 0x1f, 0x27
+    K_SHFL_BFLY_I          PT, R11, R8, 0x1, 0x1f, 0x2f
+    K_FADD                 R9, R7, R2, 0x27
+    K_FADD                 R11, R8, R11, 0x20
+    K_SHFL_BFLY_I          PT, R5, R9, 0x1, 0x1f, 0x04
+    K_EXIT                 0x2f, PRED_P0
+    K_FMUL32I              R2, R11, 0xbfb8aa3b, 0x04
+    K_MOV32I               R6, 0x4, 0x20
+    K_FADD                 R5, R9, R5, 0x27
+    K_FMNMX_I              R2, R2, 0xc2a00000, PRED_NPT, 0x28
+    K_FMNMX_I              R2, R2, 0x42a00000, PRED_PT, 0x28
+    K_RRO_EX2              R2, R2, 0x28
+    K_MUFU_EX2             R2, R2, 0x28
+    K_FADD_I               R3, R2, 0x3f800000, 0x20
+    K_ISCADD_CC_C0         R2, R0, 0x140, 0x2, 0x27
+    K_MUFU_RCP             R4, R3, 0x24
+    K_IMAD_U32_HI_X_R_C0   R3, R0, R6, 0x144, 0x23
+    K_FMUL                 R4, R11, R4, 0x28
+    K_FMUL                 R4, R5, R4, 0x28
+    K_ST_E                 R2, 0x0, R4, 0x04
+    K_EXIT                 0x2f
     K_END_KERNEL
 
 sass_kernels_end:

@@ -142,6 +142,19 @@ k_test_d:                                           ; step 4b's macros
     K_SHFL_BFLY_I        PT, R148, R149, 0x10, 0x1f, 0x44
     K_SHFL_BFLY_I        P3, R150, RZ, 31, 0x1fff, 0x45, PRED_P4
     K_SHFL_BFLY_I        P0, R151, R152, 0, 0, 0x46
+    K_FADD_I             R153, R154, 0x3f800000, 0x48          ; step 4c's macros
+    K_FADD_I             RZ, RZ, 0x80001000, 0x49, PRED_P5
+    K_FMUL32I            R155, R156, 0xbfb8aa3b, 0x4a
+    K_FMUL32I            R157, RZ, 0x1, 0x4b, PRED_NP6
+    K_FMNMX_I            R158, R159, 0xc2a00000, PRED_NPT, 0x4c
+    K_FMNMX_I            R160, R161, 0x42a00000, PRED_PT, 0x4d, PRED_P0
+    K_FMNMX_I            R162, R163, 0x80000000, PRED_NP3, 0x4e
+    K_MUFU_EX2           R164, R165, 0x4f
+    K_MUFU_RCP           R166, RZ, 0x50, PRED_NP1
+    K_RRO_EX2            R167, R168, 0x51
+    K_RRO_EX2            RZ, R169, 0x52, PRED_P2
+    K_LDG_E_U16_T        R170, R172, 0x53
+    K_LDG_E_U16_T        R171, R252, 0x54, PRED_NP3
     K_EXIT               0x47
     K_END_KERNEL
 

@@ -3,7 +3,7 @@
 Run with `make test` in this directory, which builds the objects first.
 - k_smoke must equal tools/sass-toolchain/hello_sm37.sass, which the
   toolchain's tests hold to CUDA 11.4 ptxas's bytes.
-- The step 4b kernels must equal what CUDA 11.4 ptxas compiles from
+- The step 4b and 4c kernels must equal what CUDA 11.4 ptxas compiles from
   kernels_sm37.ptx, when PTXAS_SM37 names that ptxas.
 - Each kernel of the pack runs on the SM37 emulator, and its results must
   equal the NumPy replicas of reference_sm37.py bit for bit (needs NumPy).
@@ -39,6 +39,7 @@ except ImportError:          # NumPy is missing: the emulator tests skip
 
 PTXAS = os.environ.get("PTXAS_SM37")
 STEP_4B = ["k_embed_dequant", "k_rmsnorm", "k_matvec_q8_0", "k_argmax_p1", "k_argmax_p2"]
+STEP_4C = ["k_matvec_swiglu_q8_0"]
 # Static shared memory of each kernel, in bytes: what the host passes at launch.
 SHARED = {"k_rmsnorm": 36, "k_argmax_p1": 64}
 
@@ -75,15 +76,15 @@ class KernelPackTests(unittest.TestCase):
 
     @unittest.skipUnless(PTXAS, "set PTXAS_SM37 to CUDA 11.4 ptxas to compare with it")
     @unittest.skipUnless(np, "NumPy is needed to read the cubin")
-    def test_step_4b_kernels_match_ptxas(self):
+    def test_step_4b_4c_kernels_match_ptxas(self):
         _, ks = kernels(BUILD / "kernels_sm37.o")
         with tempfile.TemporaryDirectory() as tmp:
             cubin = Path(tmp) / "kernels_sm37.cubin"
             subprocess.run([PTXAS, "-arch=sm_37", HERE / "kernels_sm37.ptx", "-o", cubin],
                            check=True)
             compiled = ke.load_cubin(cubin.read_bytes())
-        self.assertEqual(sorted(compiled), sorted(STEP_4B))
-        for name in STEP_4B:
+        self.assertEqual(sorted(compiled), sorted(STEP_4B + STEP_4C))
+        for name in STEP_4B + STEP_4C:
             with self.subTest(kernel=name):
                 self.assertEqual(without_padding(ks[name]), compiled[name].code)
                 self.assertEqual(SHARED.get(name, 0), compiled[name].shared)
@@ -139,6 +140,11 @@ class KernelPackTests(unittest.TestCase):
                      "K_ST_E R3, 0x0, R0, 0x20",
                      "K_ST_E_128 R2, 0x0, R6, 0x20",
                      "K_SSY .x, 0x20, PRED_P0\n.x:",             # SSY takes no guard
+                     "K_FADD_I R0, R1, 0x3f800001, 0x20",        # low 12 bits of an FP immediate
+                     "K_FADD_I R0, R1, 0x100000000, 0x20",       # not 32-bit
+                     "K_FMNMX_I R0, R1, 0x42a00000, 16, 0x20",   # source predicate
+                     "K_FMUL32I R0, R1, 0x100000000, 0x20",
+                     "K_LDG_E_U16_T R0, R3, 0x20",               # odd address pair
                      "K_EXIT 0x2e\nK_PACK_END"]:         # group left open
             with self.subTest(body=body):
                 if "K_PACK_END" not in body:
@@ -149,7 +155,7 @@ class KernelPackTests(unittest.TestCase):
 
 @unittest.skipUnless(np, "NumPy is needed to run the kernels on the emulator")
 class KernelRunTests(unittest.TestCase):
-    """The NASM pack's step 4b kernels on the SM37 emulator, against the NumPy
+    """The NASM pack's step 4b and 4c kernels on the SM37 emulator, against the NumPy
     replicas bit for bit, and against float64 within a tolerance."""
 
     @classmethod
@@ -209,6 +215,36 @@ class KernelRunTests(unittest.TestCase):
                 w64 = q.astype(np.float64) * np.repeat(s.astype(np.float64), 32, axis=1)
                 exact = w64 @ x + (y_old if add_res else 0)
                 np.testing.assert_allclose(got, exact, rtol=1e-4, atol=1e-4 * np.sqrt(k))
+
+    def test_matvec_swiglu_q8_0(self):
+        """Partial blocks, one to eight passes, and gate sums large enough
+        that -g * log2(e) is clamped at both -80 and 80."""
+        rng = np.random.default_rng(6)
+        for rows, k, x_scale in ((4, 256, 1.0), (13, 512, 1.0), (30, 2048, 1.0), (64, 1024, 40.0)):
+            with self.subTest(rows=rows, k=k, x_scale=x_scale):
+                dg, qg, sg = ref.q8_rows(rng, rows, k)
+                du, qu, su = ref.q8_rows(rng, rows, k)
+                x = (rng.standard_normal(k) * x_scale).astype(np.float32)
+                mem = ke.Memory()
+                pg, pu, px = mem.put(dg), mem.put(du), mem.put(x)
+                out = mem.put(np.full(rows + 4, 1234.5, np.float32))
+                self.launch("k_matvec_swiglu_q8_0", (-(-rows // 4),), (128,),
+                            struct.pack("<QQQIIIIQ", out, pg, px, rows, k, dg.shape[1],
+                                        0xdeadbeef, pu), mem)
+                got = mem.get(out, np.float32, rows + 4)
+                np.testing.assert_array_equal(got[rows:], 1234.5)    # nothing past M
+                got = got[:rows]
+                self.assertBits(got, ref.matvec_swiglu(qg, sg, qu, su, x))
+                deq = lambda q, s: q.astype(np.float64) * np.repeat(s.astype(np.float64), 32, axis=1)
+                g, u = deq(qg, sg) @ x, deq(qu, su) @ x
+                t = np.clip(-g * np.log2(np.e), -80, 80)
+                exact = g / (1 + np.exp2(t)) * u
+                if x_scale > 1:
+                    self.assertTrue((g * np.log2(np.e) > 80).any() and (g * np.log2(np.e) < -80).any())
+                # The gate sum's rounding error, carried through silu (slope
+                # at most 1.1) and the multiply by u.
+                tol = 1e-4 * np.abs(exact) + 1e-5 * np.sqrt(k) * x_scale * (1 + np.abs(u))
+                self.assertTrue((np.abs(got - exact) <= tol).all(), np.abs(got - exact) / tol)
 
     def argmax(self, logits):
         """Run both argmax kernels; check k_argmax_p1's block winners and
