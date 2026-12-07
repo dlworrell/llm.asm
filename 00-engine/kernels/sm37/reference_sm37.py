@@ -160,6 +160,22 @@ def matvec(q, s, x, y_old=None):
     return y if y_old is None else add(y, y_old)
 
 
+def matvec_4w(q, s, x, y_old=None):
+    """k_matvec_q8_0_4w: the row's K weights, in passes of 1024, are split
+    between four warps, warp w taking 256 * w .. 256 * w + 255 of each pass;
+    each lane's sum is formed as in k_matvec_q8_0. Each warp adds its 32
+    sums in a butterfly; the four warp sums are added as (s0 + s1) + (s2 + s3),
+    then the old y when add_res is set."""
+    rows, k = q.shape
+    warps = []
+    for w in range(4):
+        cols = (np.arange(k).reshape(-1, 4, 256)[:, w, :]).ravel()   # this warp's weights
+        lanes = matvec_lanes(q[:, cols], s[:, cols[::32] // 32], x[cols])
+        warps.append(butterfly(lanes, (16, 8, 4, 2, 1), add)[:, 0])
+    y = add(add(warps[0], warps[1]), add(warps[2], warps[3]))
+    return y if y_old is None else add(y, y_old)
+
+
 def argmax(logits):
     """The index of the largest logit, the smallest such index on ties. NaN
     logits are skipped; if none is larger than -inf the result is 0."""

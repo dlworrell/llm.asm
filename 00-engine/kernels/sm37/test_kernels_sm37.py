@@ -39,9 +39,9 @@ except ImportError:          # NumPy is missing: the emulator tests skip
 
 PTXAS = os.environ.get("PTXAS_SM37")
 STEP_4B = ["k_embed_dequant", "k_rmsnorm", "k_matvec_q8_0", "k_argmax_p1", "k_argmax_p2"]
-STEP_4C = ["k_matvec_swiglu_q8_0"]
+STEP_4C = ["k_matvec_swiglu_q8_0", "k_matvec_q8_0_4w"]
 # Static shared memory of each kernel, in bytes: what the host passes at launch.
-SHARED = {"k_rmsnorm": 36, "k_argmax_p1": 64}
+SHARED = {"k_rmsnorm": 36, "k_argmax_p1": 64, "k_matvec_q8_0_4w": 16}
 
 
 def kernels(obj):
@@ -145,6 +145,9 @@ class KernelPackTests(unittest.TestCase):
                      "K_FMNMX_I R0, R1, 0x42a00000, 16, 0x20",   # source predicate
                      "K_FMUL32I R0, R1, 0x100000000, 0x20",
                      "K_LDG_E_U16_T R0, R3, 0x20",               # odd address pair
+                     "K_LDS_128 R2, R4, 0x0, 0x20",              # quad not 4-aligned
+                     "K_LDS_128 R252, R4, 0x0, 0x20",            # quad reaches RZ
+                     "K_SHL_I R0, R1, 0x80000, 0x20",            # signed 20-bit immediate
                      "K_EXIT 0x2e\nK_PACK_END"]:         # group left open
             with self.subTest(body=body):
                 if "K_PACK_END" not in body:
@@ -245,6 +248,26 @@ class KernelRunTests(unittest.TestCase):
                 # at most 1.1) and the multiply by u.
                 tol = 1e-4 * np.abs(exact) + 1e-5 * np.sqrt(k) * x_scale * (1 + np.abs(u))
                 self.assertTrue((np.abs(got - exact) <= tol).all(), np.abs(got - exact) / tol)
+
+    def test_matvec_q8_0_4w(self):
+        """One to eight passes of 1024 weights, add_res, and one-row grids."""
+        rng = np.random.default_rng(7)
+        for rows, k, add_res in ((1, 1024, 0), (5, 2048, 1), (16, 4096, 0), (3, 8192, 1)):
+            with self.subTest(rows=rows, k=k, add_res=add_res):
+                data, q, s = ref.q8_rows(rng, rows, k)
+                x = rng.standard_normal(k).astype(np.float32)
+                y_old = rng.standard_normal(rows + 1).astype(np.float32)
+                mem = ke.Memory()
+                pw, px, py = mem.put(data), mem.put(x), mem.put(y_old)
+                self.launch("k_matvec_q8_0_4w", (rows,), (128,),
+                            struct.pack("<QQQIIII", py, pw, px, rows, k, data.shape[1], add_res), mem)
+                got = mem.get(py, np.float32, rows + 1)
+                self.assertBits(got[rows:], y_old[rows:])           # nothing past M
+                got = got[:rows]
+                self.assertBits(got, ref.matvec_4w(q, s, x, y_old[:rows] if add_res else None))
+                w64 = q.astype(np.float64) * np.repeat(s.astype(np.float64), 32, axis=1)
+                exact = w64 @ x + (y_old[:rows] if add_res else 0)
+                np.testing.assert_allclose(got, exact, rtol=1e-4, atol=1e-4 * np.sqrt(k))
 
     def argmax(self, logits):
         """Run both argmax kernels; check k_argmax_p1's block winners and

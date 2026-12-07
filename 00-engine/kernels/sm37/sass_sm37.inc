@@ -565,6 +565,10 @@
 %macro K_SHR_U32_I 4-5 PRED_PT
     K__DAI 0xc140000000000001, %1, %2, %3, %4, %5
 %endmacro
+; K_SHL_I Rd, Ra, imm20, sched [, guard]
+%macro K_SHL_I 4-5 PRED_PT
+    K__DAI 0xc240000000000001, %1, %2, %3, %4, %5
+%endmacro
 
 ; K_SHF_L Rd, Ra, shift, Rc, sched [, guard] - funnel shifts of Rc:Ra
 %macro K_SHF_L 5-6 PRED_PT
@@ -743,6 +747,11 @@
 ; K_LDS Rd, Ra, off, sched [, guard] - LDS Rd, [Ra+off]
 %macro K_LDS 4-5 PRED_PT
     K__MEM24 0x7a60000000000002, %1, %2, %3, %4, %5
+%endmacro
+; K_LDS_128 Rd, Ra, off, sched [, guard] - LDS.128 Rd..Rd+3, [Ra+off]
+%macro K_LDS_128 4-5 PRED_PT
+    K_CHECK_VEC %1, 4
+    K__MEM24 0x7a70000000000002, %1, %2, %3, %4, %5
 %endmacro
 
 ; K_STS Ra, off, Rs, sched [, guard] - STS [Ra+off], Rs; K_STS_S adds .S

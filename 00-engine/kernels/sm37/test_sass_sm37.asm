@@ -155,6 +155,10 @@ k_test_d:                                           ; step 4b's macros
     K_RRO_EX2            RZ, R169, 0x52, PRED_P2
     K_LDG_E_U16_T        R170, R172, 0x53
     K_LDG_E_U16_T        R171, R252, 0x54, PRED_NP3
+    K_SHL_I              R173, R174, 0x3, 0x55
+    K_SHL_I              RZ, R175, 0x7ffff, 0x56, PRED_P6
+    K_LDS_128            R176, RZ, 0x0, 0x57
+    K_LDS_128            R248, R180, -0x10, 0x58, PRED_NP4     ; the last quad
     K_EXIT               0x47
     K_END_KERNEL
 
