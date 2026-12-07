@@ -1,6 +1,6 @@
 # NVIDIA Kepler (`sm37` / Tesla K80, PCI `10de:102d`) Port Plan
 
-**Status: step 1 done (PR #2, host code without AVX); steps 2–8 not started.** Nothing in this document has run on K80 hardware yet. §8 is the work log, and §7 credits every outside source used. Class numbers marked *header* are confirmed against NVIDIA's [`open-gpu-doc`](https://github.com/NVIDIA/open-gpu-doc) class headers; items marked *verify* are not yet confirmed. Both must still be confirmed on the card before code depends on them.
+**Status: step 1 done (PR #2, merged as `bfaacd8`: host code without AVX); steps 2–8 not started.** Nothing in this document has run on K80 hardware yet. §8 is the work log, and §7 credits every outside source used. Class numbers marked *header* are confirmed against NVIDIA's [`open-gpu-doc`](https://github.com/NVIDIA/open-gpu-doc) class headers; items marked *verify* are not yet confirmed. Both must still be confirmed on the card before code depends on them.
 
 Target system: four Tesla K80 boards (eight GK210 GPUs, 8 × 12 GiB) in a Cubix Xpander Desktop Elite Gen3, attached to an Apple Mac Pro 5,1 (two Westmere-EP Xeons, PCIe 2.0) that runs Proxmox VE. All eight GPUs are passed through with VFIO to one Linux guest. That guest is the machine every step below runs on.
 
@@ -187,7 +187,7 @@ Newest last. Each K80 PR adds its entry here and updates §7.
   - confirmed the Kepler class numbers against NVIDIA's `open-gpu-doc` headers;
   - corrected the QMD version from a guessed v01_07 to v00_06 (`cla1c0qmd.h`);
   - recorded that `GPPut` stays at USERD offset `0x8C`, as on Ampere.
-- **Step 1: host code without AVX.** PR #2 (commits `0646339` and `755a4b5`; CI fix `8cb100d`), described under step 1 in §2. Verified on an AVX2 + F16C host and under QEMU's Westmere CPU model:
+- **Step 1: host code without AVX.** PR #2, described under step 1 in §2. Its branch commits are `0646339` and `755a4b5`, plus the CI fix `8cb100d` below; it was squash-merged into `main` as `bfaacd8`. Verified on an AVX2 + F16C host and under QEMU's Westmere CPU model:
   - the `SSE2=1` `asm-llm-gpu` has 9234 instructions and none newer than SSE2;
   - the loader, sampler and binary16 tests pass natively and on the emulated Westmere CPU. The default AVX2 build fails there with illegal-instruction faults.
   - the SSE2 and AVX2 loaders stage identical bytes: 60 runs, 17 244 160 bytes of adversarial F32/F16 data;
@@ -198,7 +198,7 @@ Newest last. Each K80 PR adds its entry here and updates §7.
   - Step 1's table listed `dense/nvrm.asm` as needing work; its `ymm` copies are Blackwell-only (`SASS_SM120`).
   - `multi-arch/gguf_loader.asm` is not covered by PR #2.
   - The prior-work survey marked gdev's licence as unclear; GitHub reports its licence file as MIT.
-- **Step 1 CI on Ubuntu 26.04.** PR #2's CI job failed although every check passed locally on Ubuntu 24.04. The Actions logs cannot be read from the agent's environment, so two temporary commits wrote the toolchain versions and the failing output as check-run annotations, which can be read (`e113ce4`, `35b922f`; reverted in `e5f5a92`).
+- **Step 1 CI on Ubuntu 26.04.** PR #2's CI job failed although every check passed locally on Ubuntu 24.04. The Actions logs cannot be read from the agent's environment, so two temporary commits on PR #2's branch wrote the toolchain versions and the failing output as check-run annotations, which can be read (`e113ce4`, `35b922f`; reverted in `e5f5a92`).
   - GitHub's `ubuntu-latest` is now Ubuntu 26.04.1: NASM 3.01, binutils 2.46, Python 3.14, QEMU 10.2, on a Xeon 6973P.
   - On that image the `SSE2=1` build, the ISA scan, the native tests and the AVX2 parity check pass. So does the static loader under emulation. NASM 3.01 needed no change.
   - What failed: the runner's own dynamic loader (`ld-linux-x86-64.so.2`) executes AVX instructions at start-up (`vpxor xmm0, xmm0, xmm0`, then `vmovdqu` stores of `ymm0`). It was found by reading the faulting address from QEMU's core file and searching the runner's libraries for those bytes. So nothing dynamically linked can start on an emulated pre-AVX CPU there, not even `/bin/true`. That includes the `python3` that loads the sampler and binary16 test libraries. Every AVX-less CPU model tried (Nehalem to Haswell) fails the same way. Ubuntu 26.04 publishes an `amd64v3` (AVX2-baseline) variant of its archive, and the runner's loader behaves like that variant; which one the image installs was not checked.
@@ -209,6 +209,12 @@ Newest last. Each K80 PR adds its entry here and updates §7.
   - justinschmitt's [40 mm ultra-compact Tesla shroud](https://cults3d.com/en/3d-model/gadget/nvidia-tesla-p40-p100-v100-k80-m40-fan-shroud-duct-for-40mm-fan-ultra-compact) (paid; turns the fan 90° above the card).
   - The fan inside the module, a Delta GFB0412EHS, is 40 × 40 × 56 mm, deeper than the 40 × 20 and 40 × 28 mm fans those designs assume. Cubix rates the enclosure for cards up to 267 mm, the K80's length, so the space beyond the card end has to be measured first.
 - **Hardware gate (§6).** Not cleared; nothing has been powered.
+
+### 2026-12-07
+
+- **Merges.** The owner merged PR #1 (`906ddfb`, at `34282e1`) and squash-merged PR #2 (`bfaacd8`).
+- **Missed commits.** PR #1 was merged three minutes before its last two commits were pushed: this work log, the §7 credits, step 1's record, and the 2026-12-06 entries above. They were re-applied on top of `main` in PR #3, along with this entry.
+- **Step 1** is done, apart from an end-to-end run of an `SSE2=1` `asm-llm-gpu` on a GPU. That waits for the owner's test bench.
 
 ### Open decisions
 
