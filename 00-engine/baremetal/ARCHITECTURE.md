@@ -2,7 +2,7 @@
 
 ## Hardware execution path
 
-On GA10x the loader discovers PCI BARs, boots signed R610 GSP-RM through FWSEC and SEC2, initializes GMMU v2 and submits work through compute (0xC7C0) and DMA (0xC7B5) channels. The Qwen engine in `BOOTX64_QWEN35.EFI` uses those channels for its SM86 inference kernels. The RTX 3090 results cover Qwen3.5-35B-A3B and Qwen4-35B-A3B, including the latter’s additional PLE shard. [Configurations and hardware measurements](../../README.md)
+On GA10x the loader discovers PCI BARs, boots signed R610 GSP-RM through FWSEC and SEC2, initializes GMMU v2 and submits work through compute (0xC7C0) and DMA (0xC7B5) channels. The Qwen engine in `BOOTX64_QWEN35.EFI` uses those channels for its SM86 inference kernels. The RTX 3090 results cover Qwen3.5-35B-A3B and Qwen4-35B-A3B, including the latter’s additional PLE shard. [Configurations and hardware measurements](https://github.com/alesha-pro/llm.asm/blob/main/README.md)
 
 ## HTTP boundary
 
