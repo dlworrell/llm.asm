@@ -1,6 +1,6 @@
 # NVIDIA Kepler (`sm37` / Tesla K80, PCI `10de:102d`) Port Plan
 
-**Status: step 1 done (PR #2, merged as `bfaacd8`: host code without AVX); step 2 done (PR #5: the Kepler SASS toolchain); step 3 done (PR #6: the `nvidia-gk210` target and its kernel pack); step 4 in progress (PR #8: an emulator to test the kernels on); steps 5–8 not started.** The progress table on the repository's front page (`README.md`) summarises this document. Nothing in this document has run on K80 hardware yet. §8 is the work log, and §7 credits every outside source used. Class numbers marked *header* are confirmed against NVIDIA's [`open-gpu-doc`](https://github.com/NVIDIA/open-gpu-doc) class headers; items marked *verify* are not yet confirmed. Both must still be confirmed on the card before code depends on them.
+**Status: step 1 done (PR #2, merged as `bfaacd8`: host code without AVX); step 2 done (PR #5: the Kepler SASS toolchain); step 3 done (PR #6: the `nvidia-gk210` target and its kernel pack); step 4 in progress (PR #8: an emulator to test the kernels on); step 5's test image is built and rehearsed without a GPU (PR #11), and its tests wait for §6; steps 6–8 not started.** The progress table on the repository's front page (`README.md`) summarises this document. Nothing in this document has run on K80 hardware yet. §8 is the work log, and §7 credits every outside source used. Class numbers marked *header* are confirmed against NVIDIA's [`open-gpu-doc`](https://github.com/NVIDIA/open-gpu-doc) class headers; items marked *verify* are not yet confirmed. Both must still be confirmed on the card before code depends on them.
 
 Target system: four Tesla K80 boards (eight GK210 GPUs, 8 × 12 GiB) in a Cubix Xpander Desktop Elite Gen3, attached to an Apple Mac Pro 5,1 (two Westmere-EP Xeons, PCIe 2.0) that runs Proxmox VE. All eight GPUs are passed through with VFIO to one Linux guest. That guest is the machine every step below runs on.
 
@@ -169,6 +169,15 @@ In the guest, with driver 470.256.02 and CUDA 11.4.4 from the project archive:
 3. A reference engine for tokens per second and output parity: `ollama37` (a maintained Ollama fork whose CI runs on a K80, CUDA 11.4 + GCC 10) or `llamacpp-kepler` (llama.cpp built for `sm_35`/`sm_37`), both built without AVX for this host.
 4. Load and thermal qualification with `gpu-burn` built with `COMPUTE=37`, as part of the cooling release criteria in §6, before any engine runs for long.
 
+Progress:
+
+- **A test image (PR #11).** `scripts/k80/` builds a live image that boots on UEFI, from a USB stick or as a virtual machine's disk, and runs items 1 and 2 by itself. Its README says how to build it, rehearse it and run it.
+  - **Contents.** Debian 12's kernel; driver 470.256.02 from Debian's `nvidia-tesla-470` packages; the three CUDA 11.4 samples, built for `sm_37` only.
+  - **It enforces §6.** With a Tesla K80 on PCIe, it loads no driver and runs no test until every line of the `GATE.TXT` file on the stick is set. With every line set, it waits for the fan controller's `OK` line, loads the driver and starts the guard (§4). It then checks that the temperature limit is below each GPU's slowdown temperature, caps each K80 GPU's power, and runs the tests.
+  - **With no K80, it rehearses.** The driver must link against the kernel, and the programs must start. The rehearsal passes in QEMU with OVMF and a Westmere CPU, the set-up UTM would run on the owner's Mac, and in CI.
+  - **Not in it yet.** Item 3's reference engines and item 4's `gpu-burn`. Nothing from llm.asm runs on the cards before step 6.
+  - **Not published.** The image holds NVIDIA's driver and CUDA runtime. CI builds and boots it, and keeps only its text results.
+
 ### Step 6 — Linux-static R470 path (`nvrm`)
 
 - Derive the R470 ioctl ABI (escape codes, `NVOS21` / `NVOS54` / `NVOS33`-style structures, channel allocation parameters) from the kernel interface sources shipped in the 470.256.02 `.run` package, plus the stable class headers in `open-gpu-doc`. Gdev's NVRM back end (MIT) shows the same ioctl sequence for Kepler-era drivers; its driver ABI is from about 2013, so read it as a reference only. Confirm each structure size against a running R470 driver; the R595/R610 detection in `nvrm.asm` shows the pattern.
@@ -211,6 +220,15 @@ R470 has no GSP, so a bare-metal driver must initialise the GPU itself: VBIOS de
 
 `query_telemetry()` reads die temperature and P-state through RM controls on the Linux path. The K80 is passively cooled. Its cooling in this enclosure comes from external fans with their own RP2040 controller, whose USB serial port is passed to the guest. A runner-side watchdog (in `scripts/`, not in the core binaries) stops any hardware test when the controller reports a fault or a sensor exceeds its limit. A per-GPU `nvidia-smi -pl` cap is an extra margin, not a substitute for verified cooling.
 
+The test image's guard, `scripts/k80/guard.sh` (PR #11), is the first such watchdog.
+
+- **What it watches.** Once a second it records each GPU's temperature and power. It switches the machine off if any of these happens:
+  - `nvidia-smi` fails;
+  - a GPU reaches the limit in `GATE.TXT`, or reports no temperature;
+  - the fan controller reports `FAULT`, or sends no `OK` line for longer than its heartbeat.
+- **The fan controller's side.** It prints a line that starts with `OK` at least once per heartbeat, and a line that starts with `FAULT` on any fault.
+- **What switching off does.** In a virtual machine, it stops only the guest: the cards stay powered, and the cooling must keep them safe on its own. On bare metal, it switches off the Mac Pro. Whether the Cubix enclosure loses power with it is still to be checked under §6.
+
 ## 5. Out of scope
 
 - CUDA 12 or later: they do not support `sm_37`.
@@ -223,6 +241,8 @@ No K80 is powered or loaded until the owner's build plan clears it:
 
 - the fan-control bench verification and release criteria (temperature sensing, PWM and tach, response to sensor and controller failure, safe shutdown);
 - qualification of the Cubix enclosure's per-card and connector power limits for a 300 W K80 (the enclosure guide lists 250 W per card).
+
+The step 5 test image enforces this gate: it touches no K80 until the owner sets every line of `GATE.TXT` on the stick, `fan_control_verified=yes` and `cubix_power_qualified=yes` among them.
 
 ## 7. Prior work and credits
 
@@ -242,8 +262,8 @@ Nothing below is a dependency of a core binary (see `CONTRIBUTING.md`). **How it
 | [dogkeeper886/ollama37](https://github.com/dogkeeper886/ollama37) | MIT | K80-tested Ollama fork on CUDA 11.4; issues #563, #567, #584 and #585 study K80 q4_K/q6_K mat-vec bandwidth | **Read** (issues) as the reference for step 4; planned baseline for step 5 | 4, 5 |
 | [babal35/llamacpp-kepler](https://github.com/babal35/llamacpp-kepler) | MIT | llama.cpp for `sm_35`/`sm_37`, with a dual-GK210 tensor split | Planned baseline for step 5. Its tensor split is the reference for step 7's same-board option. | 5, 7 |
 | [benaiahehud/kepler-llama-community-patch](https://github.com/benaiahehud/kepler-llama-community-patch) | MIT | Hand-written Kepler (`sm_30`) mat-vec kernels for Q3_K to Q8_0 | Not used yet; ideas for step 4 | 4 |
-| [joanbm/nvidia-470xx-linux-mainline](https://github.com/joanbm/nvidia-470xx-linux-mainline) | None stated | Patches that keep driver 470.256.02 building on current kernels | Planned for the guest OS. Read what its new passthrough option does before enabling it. | 5 |
-| [wilicc/gpu-burn](https://github.com/wilicc/gpu-burn) | BSD-2-Clause | Multi-GPU stress test; build with `COMPUTE=37` | Planned | 5, §6 |
+| [joanbm/nvidia-470xx-linux-mainline](https://github.com/joanbm/nvidia-470xx-linux-mainline) | None stated | Patches that keep driver 470.256.02 building on current kernels | Not needed for the step 5 test image: Debian's package builds for Debian 12's 6.1 kernel. Still planned for a guest OS with a newer kernel. Read what its new passthrough option does before enabling it. | 5 |
+| [wilicc/gpu-burn](https://github.com/wilicc/gpu-burn) | BSD-2-Clause | Multi-GPU stress test; build with `COMPUTE=37` | Planned; not in the step 5 test image yet | 5, §6 |
 | [shinpei0208/gdev](https://github.com/shinpei0208/gdev) | MIT (its README also says "All Rights Reserved") | Open CUDA driver and runtime, with an NVRM (proprietary-driver) back end and Kepler support | Not used yet; reference for the R470 ioctl sequence | 6 |
 | nouveau (Linux kernel) | Linux kernel; not checked per file | GK110/GK110B bring-up and open context-switch firmware; no GK210 support (kernel bug 209345) | **Read** for step 8's note that GK210 is unsupported | 8 |
 | [Multi2Sim/multi2sim](https://github.com/Multi2Sim/multi2sim) | GPL-3.0 | Kepler SASS disassembler and functional emulator (C++, last changed in 2019) | Not used. The open decision in §8 suggested it as a cross-check for the emulator. PR #8 checks the emulator against `ptxas`'s compilation of PTX instead, which needs no second simulator. Multi2Sim was neither built nor run. | — |
@@ -254,12 +274,29 @@ Nothing below is a dependency of a core binary (see `CONTRIBUTING.md`). **How it
 |---|---|---|---|---|
 | Fabian Giesen, [half→float variants](https://gist.github.com/rygorous/2144712) and [float→half variants](https://gist.github.com/rygorous/2156668) | Public domain; float→half also CC0 | Branch-free SSE2 binary16 conversion techniques | **Technique adapted** in `shared/f16_sse2.inc` (PR #2). The header of that file says what was taken and what differs. | 1 |
 | llm.asm's own `shared/sse2_compat.inc` and `scripts/check_isa.py` | MIT (this repository) | VEX→SSE2 lowering, and the SSE2 instruction scan, from the bare-metal OS's SSE2 build | **Reused and extended** in PR #2 | 1 |
-| [QEMU](https://www.qemu.org/) | GPL-2.0 | The `q35` machine; user mode with `-cpu Westmere`; TCG emulation of AVX | **Used** for step 1's emulated-CPU tests (a test dependency only). `q35` is the VM machine type in §3. | 1, §3 |
+| [QEMU](https://www.qemu.org/) | GPL-2.0 | The `q35` machine; user mode with `-cpu Westmere`; TCG emulation of AVX | **Used** for step 1's emulated-CPU tests, and to rehearse the step 5 test image (PR #11); a test dependency only. `q35` is the VM machine type in §3. | 1, 5, §3 |
 | [intelxed/xed](https://github.com/intelxed/xed) | Apache-2.0 | `-chip-check WESTMERE` | Planned for step 1, not used: `check_isa.py --profile sse2` covers it and is stricter | 1 |
 | [NumPy](https://numpy.org/) | BSD-3-Clause | Array arithmetic | **Used** by the SM37 emulator and its tests (PR #8); a test dependency only. CI installs Ubuntu's `python3-numpy`. | 4 |
 | Intel SDE | Closed source, free download | Emulates newer instructions for one process | Considered in §3; not used | §3 |
 | [jeremistderechte/pytorch-kepler-wheels](https://github.com/jeremistderechte/pytorch-kepler-wheels) | Not checked | PyTorch wheels for `sm_35`, built without AVX2 | Surveyed; not needed | — |
 | Open GPU hardware designs: [MIAOW](https://github.com/VerticalResearchGroup/miaow) (BSD-3-Clause, Verilog), [Vortex](https://github.com/vortexgpgpu/vortex) (Apache-2.0, Verilog), FlexGrip / FlexGripPlus (licence not checked) | See row | GPU RTL that runs on simulators or FPGAs | Surveyed for Verilog emulation; not applicable. They implement AMD Southern Islands, RISC-V and G80-era NVIDIA instruction sets, not Kepler. | — |
+
+### Test image (step 5)
+
+Licences of the Debian packages are from their copyright files in Debian 12, and cuda-samples' from its `LICENSE` file at the tag used. The others are as each project states them, not checked per file. Nothing below is committed: the build fetches it, and the image that contains it is not published.
+
+| Source | Licence | What it provides | How it was used | Steps |
+|---|---|---|---|---|
+| Debian 12 `linux-image-amd64` (6.1.0-57) | GPL-2 | The image's kernel | **Used** in the image (PR #11) | 5 |
+| Debian 12 non-free: `nvidia-tesla-470-kernel-dkms`, `nvidia-tesla-470-smi`, `libnvidia-tesla-470-cuda1`, `libnvidia-tesla-470-ml1` (470.256.02-1~deb12u1) | NVIDIA's driver licence (proprietary) | Driver 470.256.02: its kernel module, built by DKMS for Debian's kernel, `nvidia-smi`, `libcuda` and `libnvidia-ml` | **Used** in the image (PR #11), in place of NVIDIA's `.run` installer (§8) | 5 |
+| BusyBox (`busybox-static`), kmod, pciutils and `pci.ids`, from Debian 12 | GPL-2; LGPL-2.1+; GPL-2+; GPL-2+ or BSD-3-Clause | The image's shell and tools, `insmod` and `modprobe`, `lspci` | **Used** in the image (PR #11) | 5 |
+| GRUB 2 (`grub-efi-amd64-bin`), xorriso, mtools and dosfstools, from Debian 12 | GPL-3+; GPL-2+; GPL-3; GPL-3+ | The UEFI boot loader, the ISO, and its FAT partitions | **Used** to build the image (PR #11) | 5 |
+| llm.asm's own `scripts/mkiso.sh` | MIT (this repository) | Its UEFI path: GRUB from `grub-mkstandalone`, which finds its file system by a known file, and `xorriso` | **Layout followed** by `stage-live.sh` (PR #11). The image adds a GPT, so the ISO also works as a USB stick, and a third, writable partition. | 5 |
+| [NVIDIA/cuda-samples](https://github.com/NVIDIA/cuda-samples) at tag `v11.4.1` (`ba04faa`) | BSD-3-Clause | `deviceQuery`, `bandwidthTest`, `p2pBandwidthLatencyTest` | **Built from source** for `sm_37` only, after checking the commit (PR #11) | 5 |
+| NVIDIA CUDA 11.4 `nvcc` 11.4.152 and `cudart` 11.4.148, from the redistributable archives | NVIDIA CUDA EULA (proprietary; free download) | The compiler for the samples, and the runtime they link statically | **Used** to build the samples, checked against the SHA-256 in `redistrib_11.4.4.json` (PR #11) | 5 |
+| Docker Engine or Podman, with the `ubuntu:20.04` and `debian:bookworm` images | Apache-2.0; the images' packages under their own licences | The two build containers | **Used** by `mklive.sh` (PR #11) | 5 |
+| OVMF (EDK II), from Ubuntu's `ovmf` package | BSD-2-Clause-Patent | UEFI firmware for QEMU | **Used** by `rehearse.sh` and CI (PR #11); a test dependency only | 5 |
+| [UTM](https://github.com/utmapp/UTM) | Apache-2.0 | A QEMU front end for macOS | **Documented** in `scripts/k80/README.md` for rehearsing on the owner's M2 Mac; not run here | 5 |
 
 ## 8. Work log
 
@@ -367,6 +404,28 @@ Newest last. Each K80 PR adds its entry here, updates §7, and updates the progr
   The fork's own record stays here: the README's fork section and this document are not in them. Upstream docs that pointed to this document now say what they need in place. Each branch passed the CI commands that can run without a GPU, and on each the default target's binaries are byte-identical to upstream's. The owner opens the upstream PRs; this session cannot, because it can attach only one repository named `llm.asm`.
 - **Correction.** Step 1 said the default target's six binaries are byte-identical to `main`'s. One was not: `llm-asm`'s code and data were identical, but its unstripped symbol table differed. The `SSE2=1` change added two macro calls to `pack_q8_row`, which the default build assembles too, and each macro call renumbers NASM's `..@` local labels further down the file. Preparing the upstream branches found it. PR #9 writes the default path's two copies out directly. All six binaries are now byte-identical to upstream `4329d9d`'s, and the `nvidia-gk210` outputs are unchanged.
 - **Front page: the K80 port only.** The owner asked for `README.md` to drop every mention of upstream's RTX 3090 and to send readers to upstream for anything other than the Kepler port (PR #10). The README is now the fork's section alone, with a note near the top and a closing section that point to upstream's `main` branch for the engine, its other GPUs, the bare-metal OS, the other phases and support. Upstream's README, which followed the fork's section until now, is gone from the fork. When merging from upstream, keep the fork's README (`git checkout --ours README.md`). Two upstream documents in `00-engine/baremetal/` linked to it for their RTX 3090 results; their links now go to upstream's README.
+- **Merge.** The owner merged PR #10 (`4a81ec4`).
+- **Step 5 prep: a test image.** The owner asked about testing on hosted K80s, and then whether a USB stick or live ISO could be built and rehearsed in UTM on their M2 Mac, pointing to `scripts/mkiso.sh`. PR #11 builds that image, described under step 5 in §2, with its guard in §4.
+  - **Driver.** The session's permission check refused to run NVIDIA's `.run` installer for 470.256.02, and that was not worked around. Debian 12's non-free `nvidia-tesla-470` packages carry the same driver version, signed by Debian, and DKMS builds its module for Debian's kernel.
+  - **Findings:**
+    - CUDA 11.4's `nvcc` cannot compile against Debian 12's C library headers (glibc 2.36): it fails on their `__malloc__` attribute. The samples build in an `ubuntu:20.04` container instead.
+    - `nvidia-smi` and `libcuda` load the driver themselves when none is loaded. With the NVIDIA modules in `/lib/modules`, starting `nvidia-smi` on a K80 would load the driver before the kit had checked the gate. The modules are kept in `/opt/k80/modules` instead, and only `kit.sh` loads them, with `insmod`.
+    - With no NVIDIA GPU, `insmod` of the driver fails with "No such device" after the kernel logs "NVRM: No NVIDIA GPU found". The rehearsal takes that as proof that the module links against the kernel.
+    - BusyBox as Debian and Ubuntu build it runs its own applets before searching `PATH`, so the kit calls `kmod`'s tools and `nvidia-smi` by full path.
+    - Debian's kernel mounts FAT with the `ascii` character set, which is a module (`nls_ascii`). Without it the kit could not mount the `K80KIT` partition, and the first rehearsal saved no results.
+    - `mdir -b` lists a folder with a trailing slash, which hid the second rehearsal's results from `rehearse.sh`.
+  - **Tests.** 21 unit tests run `kit.sh` and `guard.sh` under BusyBox, against stub programs and a named pipe as the fan controller:
+    - the gate closed five ways: the template as shipped, no `GATE.TXT`, one line unset, bad values, and no `K80KIT` partition;
+    - a fan controller that is silent, missing or faulty before the driver loads;
+    - a full run, where a display GPU is left out of the power cap and the tests;
+    - a failed sample, a limit not below the slowdown temperature, and a refused power cap;
+    - each way the guard trips.
+
+    They passed three runs in a row.
+  - **Rehearsal.** The image booted in QEMU (`q35`, OVMF, `-cpu Westmere`, the image as a USB stick) through GRUB and the kernel to the kit. The kit reported `REHEARSAL-OK`, saved its results on the stick and switched the VM off. The saved CPU flags show SSE4.2 and AES-NI and no AVX, as on the Mac Pro.
+  - **CI.** A separate workflow, `k80-live`, runs when `scripts/k80/` changes: the unit tests, then the image build and the rehearsal. It uploads the rehearsal's text results, never the image.
+  - **Not tested.** Nothing on hardware: no K80, no fan controller, no Proxmox guest, no UTM. The guard's trips are tested only against stubs.
+- **Hardware gate (§6).** Not cleared; nothing has been powered.
 
 ### Open decisions
 
