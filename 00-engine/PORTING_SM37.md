@@ -1,6 +1,6 @@
 # NVIDIA Kepler (`sm37` / Tesla K80, PCI `10de:102d`) Port Plan
 
-**Status: step 1 done (PR #2, merged as `bfaacd8`: host code without AVX); step 2 done (PR #5: the Kepler SASS toolchain); step 3 done (PR #6: the `nvidia-gk210` target and its kernel pack); steps 4–8 not started.** The progress table on the repository's front page (`README.md`) summarises this document. Nothing in this document has run on K80 hardware yet. §8 is the work log, and §7 credits every outside source used. Class numbers marked *header* are confirmed against NVIDIA's [`open-gpu-doc`](https://github.com/NVIDIA/open-gpu-doc) class headers; items marked *verify* are not yet confirmed. Both must still be confirmed on the card before code depends on them.
+**Status: step 1 done (PR #2, merged as `bfaacd8`: host code without AVX); step 2 done (PR #5: the Kepler SASS toolchain); step 3 done (PR #6: the `nvidia-gk210` target and its kernel pack); step 4 in progress (PR #8: an emulator to test the kernels on); steps 5–8 not started.** The progress table on the repository's front page (`README.md`) summarises this document. Nothing in this document has run on K80 hardware yet. §8 is the work log, and §7 credits every outside source used. Class numbers marked *header* are confirmed against NVIDIA's [`open-gpu-doc`](https://github.com/NVIDIA/open-gpu-doc) class headers; items marked *verify* are not yet confirmed. Both must still be confirmed on the card before code depends on them.
 
 Target system: four Tesla K80 boards (eight GK210 GPUs, 8 × 12 GiB) in a Cubix Xpander Desktop Elite Gen3, attached to an Apple Mac Pro 5,1 (two Westmere-EP Xeons, PCIe 2.0) that runs Proxmox VE. All eight GPUs are passed through with VFIO to one Linux guest. That guest is the machine every step below runs on.
 
@@ -65,7 +65,7 @@ Still open: an end-to-end run of an `SSE2=1` `asm-llm-gpu` on a GPU the engine s
 Before this step the codec encoded only the 128-bit instructions of `SM70`, `SM86` and `SM89`. PR #5 adds `--arch SM37` to `sass.py`, with a separate codec, `kepler.py`. The toolchain README's SM37 section describes its use and source format.
 
 - **Layout.** 64-bit instruction words in 64-byte groups: a control word holding seven schedule bytes, then seven instructions. The schedule bytes are written in the source (`| sched=0xNN`) and kept exactly.
-- **Forms.** 516 instruction forms. They cover the plan's decode set (`FFMA`, `FMUL`, `FADD`, `MUFU`, `LDG`/`LD`, `ST`, `LDS`/`STS`, `SHFL`, `BAR`, `ISETP`, `BRA`, `EXIT`, `S2R`, `IMAD`/`ISCADD`) and every other instruction `ptxas` emits for the reference kernels. Those include moves, integer and logic operations, shifts, conversions, `FSETP`, `FMNMX`, `SEL`, `POPC`, `PRMT`, `SSY` and `NOP`.
+- **Forms.** 516 instruction forms. They cover the plan's decode set (`FFMA`, `FMUL`, `FADD`, `MUFU`, `LDG`/`LD`, `ST`, `LDS`/`STS`, `SHFL`, `BAR`, `ISETP`, `BRA`, `EXIT`, `S2R`, `IMAD`/`ISCADD`) and every other instruction `ptxas` emits for the reference kernels. Those include moves, integer and logic operations, shifts, conversions, `FSETP`, `FMNMX`, `SEL`, `POPC`, `PRMT`, `SSY` and `NOP`. Step 4's emulator tests added 428 more, for 944 (PR #8).
 - **Reference code.**
   - `sm37_reference.ptx` has five kernels: the step 6 smoke kernel, the decode set, a Q8 mat-vec, RMSNorm and softmax pieces, and global loads and stores in every size.
   - `hello_sm37.sass` is the smoke kernel. It assembles to the 128 bytes that CUDA 11.4 `ptxas` produces.
@@ -150,6 +150,16 @@ Decoding is bound by memory bandwidth, so keep weights quantized in VRAM and deq
 
 Expected ceiling per GPU: about 240 GB/s divided by the bytes of weights read per token.
 
+Progress:
+
+- **4a. An emulator: done (PR #8).** No K80 has been powered yet (§6), so the kernels are first tested on a functional emulator of SM37 code, `tools/sass-toolchain/kepler_emu.py`. The toolchain README describes its use.
+  - **What it models.** Every thread of the grid, as NumPy arrays. At each step the threads at the lowest address run one instruction, so threads that branch apart run their paths in turn and join again. `SSY` and the `.S` flag are modelled. Integer arithmetic is exact. FP32 arithmetic rounds to nearest even, `FFMA` once, and `.FTZ` flushes denormals. `MUFU` computes each function exactly, with denormals flushed. Global, shared and constant memory, `SHFL` and `BAR.SYNC` are modelled too.
+  - **It stops with an error** on anything it does not model and on what the hardware would leave undefined: a read of a register never written, an unaligned or out-of-bounds access, a shuffle from an inactive thread, threads of one block at different barriers, a flag or mode the handlers do not know.
+  - **What it does not model.** Timing and the schedule bytes, caches, atomics, how much `MUFU` differs from the exact function on the card, and which NaN the card writes (the emulator writes `0x7fffffff`). Step 5 checks those on hardware.
+  - **How it is checked.** `sm37_semantics.ptx` applies PTX operations to inputs that include edge cases: integer arithmetic, logic, shifts, conversions, FP32 arithmetic and comparisons, the approximate functions, memory of every size, shuffles, and branches, loops and barriers. CUDA 11.4 `ptxas` compiles it, the emulator runs the SASS, and NumPy evaluates the PTX. Results must agree bit for bit, with three exceptions: any NaN matches any NaN, `min` and `max` may return either zero for +0 and −0, and the approximate functions may differ by 2 ulps (or by 2⁻²² near zero). The reference kernels from step 2 also run. The Q8 mat-vec and the load kernel must match NumPy exactly, with NumPy doing the FP32 operations in the kernel's order. The other two must run, and give the same results twice. Each test also checks that `ptxas` used the instructions it is meant to cover.
+- **How the kernels are written (4b onwards).** Each kernel is first written in PTX, using the `.ftz` forms of the approximate functions and a fixed block size, and compiled with `ptxas` 11.4. Its SASS, schedule bytes included, is then written into the NASM pack with the `sass_sm37.inc` macros, and the pack must assemble to `ptxas`'s bytes. This copies `ptxas`'s schedule bytes, whose meaning is unknown (step 2). Each kernel is tested on the emulator against NumPy, with the parameters of its SM86 counterpart. On SM37, parameters start at `c[0x0][0x140]` (`0x160` on SM86).
+- **Planned PRs.** 4b: `k_embed`, `k_rmsnorm`, `k_gemv_q8` and `k_argmax`. 4c: `k_rope`, `k_swiglu` and `k_attn`. 4d: `k_gemv_q4k` and the prefill GEMM.
+
 ### Step 5 — Hardware validation (needs §6 cleared)
 
 In the guest, with driver 470.256.02 and CUDA 11.4.4 from the project archive:
@@ -224,10 +234,10 @@ Nothing below is a dependency of a core binary (see `CONTRIBUTING.md`). **How it
 |---|---|---|---|---|
 | [NVIDIA/open-gpu-doc](https://github.com/NVIDIA/open-gpu-doc) | MIT | Kepler class headers: `cla1c0.h` + `cla1c0qmd.h` (compute, QMD v00_06), `cla16f.h` (GPFIFO, USERD layout), `cla0b5.h` (copy) | **Read.** The class numbers, QMD version and `GPPut` offset in §1 come from these headers. | 4, 6 |
 | Mesa nouveau [`src/gallium/drivers/nouveau/codegen/nv50_ir_emit_gk110.cpp`](https://gitlab.freedesktop.org/mesa/mesa/-/blob/main/src/gallium/drivers/nouveau/codegen/nv50_ir_emit_gk110.cpp) | MIT | A maintained GK110 instruction encoder, including scheduling words | Located; not used. Step 2 did not need it: envytools and `nvdisasm` were enough. | 2 |
-| [envytools/envytools](https://github.com/envytools/envytools) | MIT | `envydis` / `envyas -m gk110`, the `rnndb` register database, the `nvbios` VBIOS decoder | **Read** (`envydis/gk110.c`, at `f102b82`): the starting point for the SM37 field positions and opcodes in `kepler.py` (PR #5). Every field was then confirmed with CUDA 11.4 `nvdisasm`. No code was copied. | 2, 8 |
+| [envytools/envytools](https://github.com/envytools/envytools) | MIT | `envydis` / `envyas -m gk110`, the `rnndb` register database, the `nvbios` VBIOS decoder | **Read** (`envydis/gk110.c`, at `f102b82`): the starting point for the SM37 field positions and opcodes in `kepler.py` (PR #5). Every field was then confirmed with CUDA 11.4 `nvdisasm`. No code was copied. The forms added in PR #8 came from the same `nvdisasm` probe, without envytools. | 2, 8 |
 | [xiuxiazhang/KeplerAs](https://github.com/xiuxiazhang/KeplerAs), [PAA-NCIC/PPoPP2017_artifact](https://github.com/PAA-NCIC/PPoPP2017_artifact) | MIT | Kepler assembler derived from maxas; an SGEMM at 88% of peak, with its scheduling analysis | **Read** (KeplerAs at `74786bb`) for its notation of the schedule bytes and its reading of their bits, recorded as unverified in the toolchain README (PR #5). No code was copied. The SGEMM is still a reference for step 4. | 2, 4 |
 | [0xD0GF00D/DocumentSASS](https://github.com/0xD0GF00D/DocumentSASS) | MIT | Extracts the instruction and latency tables embedded in `nvdisasm` | Not used yet. Whether CUDA 11.4's `nvdisasm` still carries `sm_37` tables is unchecked. | 2 |
-| NVIDIA CUDA 11.4.152 `nvdisasm` and `ptxas`, from the redistributable archives `cuda_nvdisasm` and `cuda_nvcc` | NVIDIA CUDA EULA (proprietary; free download) | The last disassembler and compiler that support `sm_37` | **Used as test tools** (PR #5): `ptxas` compiled the reference kernels, and `nvdisasm` checks every encoding. They are downloaded by CI and by whoever runs the tests; neither is committed, linked or shipped. `k_smoke` in `kernels/sm37/` copies the instructions and schedule bytes `ptxas` emits for the smoke kernel (PR #6). | 2, 3 |
+| NVIDIA CUDA 11.4.152 `nvdisasm` and `ptxas`, from the redistributable archives `cuda_nvdisasm` and `cuda_nvcc` | NVIDIA CUDA EULA (proprietary; free download) | The last disassembler and compiler that support `sm_37` | **Used as test tools** (PR #5): `ptxas` compiled the reference kernels, and `nvdisasm` checks every encoding. They are downloaded by CI and by whoever runs the tests; neither is committed, linked or shipped. `k_smoke` in `kernels/sm37/` copies the instructions and schedule bytes `ptxas` emits for the smoke kernel (PR #6). `ptxas` is also the reference for the emulator (PR #8): it compiles `sm37_semantics.ptx`, and the emulator's results for its SASS must match NumPy's evaluation of the PTX. | 2, 3, 4 |
 | NVIDIA *Kepler GK110/GK210 Architecture Whitepaper* | NVIDIA publication | GK210 register-file and shared-memory sizes | Not used yet | 4 |
 | [dogkeeper886/ollama37](https://github.com/dogkeeper886/ollama37) | MIT | K80-tested Ollama fork on CUDA 11.4; issues #563, #567, #584 and #585 study K80 q4_K/q6_K mat-vec bandwidth | **Read** (issues) as the reference for step 4; planned baseline for step 5 | 4, 5 |
 | [babal35/llamacpp-kepler](https://github.com/babal35/llamacpp-kepler) | MIT | llama.cpp for `sm_35`/`sm_37`, with a dual-GK210 tensor split | Planned baseline for step 5. Its tensor split is the reference for step 7's same-board option. | 5, 7 |
@@ -236,7 +246,7 @@ Nothing below is a dependency of a core binary (see `CONTRIBUTING.md`). **How it
 | [wilicc/gpu-burn](https://github.com/wilicc/gpu-burn) | BSD-2-Clause | Multi-GPU stress test; build with `COMPUTE=37` | Planned | 5, §6 |
 | [shinpei0208/gdev](https://github.com/shinpei0208/gdev) | MIT (its README also says "All Rights Reserved") | Open CUDA driver and runtime, with an NVRM (proprietary-driver) back end and Kepler support | Not used yet; reference for the R470 ioctl sequence | 6 |
 | nouveau (Linux kernel) | Linux kernel; not checked per file | GK110/GK110B bring-up and open context-switch firmware; no GK210 support (kernel bug 209345) | **Read** for step 8's note that GK210 is unsupported | 8 |
-| [Multi2Sim/multi2sim](https://github.com/Multi2Sim/multi2sim) | GPL-3.0 | Kepler SASS disassembler and functional emulator (C++, last changed in 2019) | Candidate cross-check for a Kepler emulator; see the open decision in §8 | 2, 4 |
+| [Multi2Sim/multi2sim](https://github.com/Multi2Sim/multi2sim) | GPL-3.0 | Kepler SASS disassembler and functional emulator (C++, last changed in 2019) | Not used. The open decision in §8 suggested it as a cross-check for the emulator. PR #8 checks the emulator against `ptxas`'s compilation of PTX instead, which needs no second simulator. Multi2Sim was neither built nor run. | — |
 
 ### Host CPU (step 1) and emulation
 
@@ -246,6 +256,7 @@ Nothing below is a dependency of a core binary (see `CONTRIBUTING.md`). **How it
 | llm.asm's own `shared/sse2_compat.inc` and `scripts/check_isa.py` | MIT (this repository) | VEX→SSE2 lowering, and the SSE2 instruction scan, from the bare-metal OS's SSE2 build | **Reused and extended** in PR #2 | 1 |
 | [QEMU](https://www.qemu.org/) | GPL-2.0 | The `q35` machine; user mode with `-cpu Westmere`; TCG emulation of AVX | **Used** for step 1's emulated-CPU tests (a test dependency only). `q35` is the VM machine type in §3. | 1, §3 |
 | [intelxed/xed](https://github.com/intelxed/xed) | Apache-2.0 | `-chip-check WESTMERE` | Planned for step 1, not used: `check_isa.py --profile sse2` covers it and is stricter | 1 |
+| [NumPy](https://numpy.org/) | BSD-3-Clause | Array arithmetic | **Used** by the SM37 emulator and its tests (PR #8); a test dependency only. CI installs Ubuntu's `python3-numpy`. | 4 |
 | Intel SDE | Closed source, free download | Emulates newer instructions for one process | Considered in §3; not used | §3 |
 | [jeremistderechte/pytorch-kepler-wheels](https://github.com/jeremistderechte/pytorch-kepler-wheels) | Not checked | PyTorch wheels for `sm_35`, built without AVX2 | Surveyed; not needed | — |
 | Open GPU hardware designs: [MIAOW](https://github.com/VerticalResearchGroup/miaow) (BSD-3-Clause, Verilog), [Vortex](https://github.com/vortexgpgpu/vortex) (Apache-2.0, Verilog), FlexGrip / FlexGripPlus (licence not checked) | See row | GPU RTL that runs on simulators or FPGAs | Surveyed for Verilog emulation; not applicable. They implement AMD Southern Islands, RISC-V and G80-era NVIDIA instruction sets, not Kepler. | — |
@@ -323,12 +334,35 @@ Newest last. Each K80 PR adds its entry here, updates §7, and updates the progr
   - It is an option at the end of step 7, decided by step 5's measurements.
   - Step 5 now measures peer access and small-transfer latency separately for GPUs on the same board and on different boards.
 - **Correction.** Step 7 said tensor parallelism's per-layer traffic would saturate the shared uplink. When decoding, each exchange is one small vector, so the cost is the wait for each of the two exchanges per layer, not bandwidth. Step 7 now says so.
+- **Step 4a: an emulator for the kernels.** PR #8, described under step 4 in §2.
+  - **Decision.** This settles the open decision below. The owner said to go ahead with step 4 without choosing between Verilog and a Python model, so the recommendation was followed. The emulator is a test tool only; it can be replaced if the owner decides otherwise.
+  - **Method.** What a PTX operation computes is documented; which SASS `ptxas` chooses for it is not. So the emulator is checked on SASS that `ptxas` compiled from PTX, against NumPy's evaluation of the same PTX. FP32 results are compared bit for bit, with the exceptions listed under step 4.
+  - **Forms.** `ptxas` used encodings the codec lacked. Each was found with step 2's bit-flip probe against `nvdisasm`, and the codec grew from 516 to 944 forms. `nvdisasm` checks all of them, as in step 2.
+  - **Findings:**
+    - **`.S` ends a branch.** `ptxas` closes an if/else arm or a loop break with the `.S` flag (bit 22) on an ordinary instruction: `ICMP.EQ.S`, `MOV32I.S`, `NOP.S`. After running it, the thread goes to the address the last `SSY` set. The first version ignored `.S`, so a thread ran both arms of an if/else and stored the wrong value. The emulator now keeps a stack of `SSY` addresses per thread.
+    - **`ptxas` drops `.ftz` from comparisons.** `setp.lt.ftz.f32` compiles to `FSET.LT` without `.FTZ`, alone or beside `setp.lt.f32`. A comparison with a denormal therefore does not flush it. The kernels must not rely on `.ftz` in a comparison.
+    - **The approximate functions.** With `.ftz`, `ex2`, `rsqrt`, `rcp` and `lg2` each compile to one `MUFU`, after `RRO.EX2` for `ex2`. Without it, `ptxas` adds 3 to 8 instructions that rescale denormal and large inputs. `sin.approx` is `RRO.SINCOS` then `MUFU.SIN` either way. So the kernels use the `.ftz` forms (step 4).
+    - **Constant bank 0.** `%ntid` is at `0x28`–`0x30`, `%nctaid` at `0x34`–`0x3c`, the stack top at `0x44` and parameters from `0x140`. `ptxas` puts a constant that does not fit an immediate in bank 2, in the cubin section `.nv.constant2.<kernel>`.
+    - **Encodings.**
+      - `IMAD`: bit 55 negates the product, bit 54 the addend, and both together are `.PO`.
+      - `IMUL32I`: `.HI` is bit 56.
+      - `FSET`: its immediate form puts other things in bits 47 and 56, which are `|B|` and `-B` in its register form.
+      - `nvdisasm` leaves out `FCMP`'s default condition, `GT`.
+      - `ld.global.nc` compiles to `LDG.E.*.T` or `.P`, followed by `TEXDEPBAR`.
+  - **Negative controls.** Four deliberate faults each made a `ptxas` test fail:
+    - `FFMA` rounded twice;
+    - `.S` ignored;
+    - `PRMT` without sign replication;
+    - `%nctaid` read from the wrong offset.
+
+    The last first passed unnoticed: no test kernel read `%nctaid`. `int_ops` now stores the launch geometry.
+  - **CI.** Both jobs that run the toolchain tests install NumPy. The `engine-sm37` job runs the emulator tests with `ptxas`. They pass with Python 3.12 and NumPy 1.26.4, the versions on the runner, and with Python 3.13 and NumPy 2.5.
 
 ### Open decisions
 
-- **Emulating Kepler before the hardware is cleared.** The owner asked about using Verilog to run the assembler's output on an emulated Kepler.
+- **Emulating Kepler before the hardware is cleared. Settled on 2026-12-07: a Python emulator (PR #8); see the step 4a entry above.** The owner asked about using Verilog to run the assembler's output on an emulated Kepler.
   - Verilog cannot run on the K80, which is fixed silicon.
   - No public Kepler RTL exists, and the open GPU designs in §7 implement other instruction sets.
   - A functional model would catch arithmetic, addressing, predicate and `SHFL` errors in the step 4 kernels. It would not check the scheduling control words, whose timings NVIDIA never published, nor the R470 driver path. Instruction encodings are already checked against `nvdisasm`.
   - Recommendation: a Python functional emulator of the instructions llm.asm emits, in `tools/sass-toolchain`, cross-checked against Multi2Sim. Verilog only if an FPGA build becomes a goal of its own.
-  - Waiting for the owner's decision.
+  - The owner said to go ahead with step 4, and the emulator was built in Python, checked against `ptxas` rather than Multi2Sim (§7).
