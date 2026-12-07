@@ -873,9 +873,15 @@ pack_q8_row:
     shr rcx, 5
 .block:
     movzx eax, word [rsi]
+%if SSE2
     LOAD32 rsi+2
     mov [r8], ax
     STORE32 rdi
+%else                           ; no macro calls here: each one would renumber
+    vmovdqu ymm0, [rsi+2]       ; NASM's ..@ labels of FLOAT_ROW below, which
+    mov [r8], ax                ; the CLI's unstripped symbol table keeps
+    vmovdqu [rdi], ymm0
+%endif
     add rsi, 34
     add rdi, 32
     add r8, 2
