@@ -66,7 +66,7 @@ NVDISASM=/usr/local/cuda/bin/nvdisasm sh verify_repo.sh .. /path/to/new-output-d
 
 ## SM37: Kepler GK210 (Tesla K80)
 
-`--arch SM37` is step 2 of the K80 port ([`PORTING_SM37.md`](../../PORTING_SM37.md)). Kepler code is a series of 64-byte groups: one scheduling control word, then seven 64-bit instructions. That layout has its own codec, `kepler.py`, with 944 instruction forms. They cover the port's decode set and every instruction CUDA 11.4 `ptxas` emits for the reference kernels in `sm37_reference.ptx` and the emulator's test kernels in `sm37_semantics.ptx`. `hello_sm37.sass` is the port's smoke kernel as `ptxas` compiles it; it assembles to the same 128 bytes.
+`--arch SM37` is step 2 of the K80 port ([`PORTING_SM37.md`](../../PORTING_SM37.md)). Kepler code is a series of 64-byte groups: one scheduling control word, then seven 64-bit instructions. That layout has its own codec, `kepler.py`, with 946 instruction forms. They cover the port's decode set and every instruction CUDA 11.4 `ptxas` emits for the reference kernels in `sm37_reference.ptx`, the emulator's test kernels in `sm37_semantics.ptx`, and the kernel pack's `kernels/sm37/kernels_sm37.ptx`. `hello_sm37.sass` is the port's smoke kernel as `ptxas` compiles it; it assembles to the same 128 bytes.
 
 ```sh
 python3 -B sass.py asm --arch SM37 hello_sm37.sass -o /tmp/hello_sm37.bin
@@ -111,9 +111,9 @@ NVDISASM_SM37=/path/to/nvdisasm PTXAS_SM37=/path/to/ptxas python3 -B -m unittest
 
 The CI job `engine-sm37` runs these tests. It downloads `nvdisasm` and `ptxas` 11.4.152 from NVIDIA's redistributable archives (`cuda_nvdisasm`, `cuda_nvcc`), checked against the SHA-256 that NVIDIA publishes in `redistrib_11.4.4.json`. Neither tool is committed, linked or shipped.
 
-The K80 kernel pack, `kernels/sm37/`, is written with NASM macros (`sass_sm37.inc`) and checked with this codec, as the SM86 pack is checked with the SM86 one.
+The K80 kernel pack, `kernels/sm37/`, is written with NASM macros (`sass_sm37.inc`) and checked with this codec, as the SM86 pack is checked with the SM86 one. Its `sass2nasm.py` uses the codec to write a `ptxas` kernel as macro calls.
 
-The field positions started from envytools' GK110 tables. Each was then confirmed by flipping every bit of `ptxas`-compiled instructions and reading `nvdisasm`'s text. `PORTING_SM37.md` §8 has the details.
+The field positions started from envytools' GK110 tables. Each was then confirmed by flipping every bit of `ptxas`-compiled instructions and reading `nvdisasm`'s text. Forms added later were found the same way: `F2F.F32.F16` (with `.H1` for the high half, which `nvdisasm` prints inside the `|...|` of an absolute value) and `BFI` with an immediate position and width. `PORTING_SM37.md` §8 has the details.
 
 ### Emulator
 
@@ -132,12 +132,12 @@ result = mem.get(out, np.float32, n)
 ```
 
 - **Model.** Every thread of the grid runs, as NumPy arrays. At each step the threads at the lowest address run one instruction; threads that branch apart run their paths in turn and join again. `SSY` sets a reconvergence point for each thread, and an instruction with the `.S` flag (bit 22) sends its threads there after it runs. `BAR.SYNC` holds a block until every thread that has not exited waits at it.
-- **Arithmetic.** Integers are exact. FP32 rounds to nearest even, `FFMA` once; `.FTZ` flushes denormal inputs and outputs, and a NaN result is `0x7fffffff`. `MUFU` computes each function exactly, with denormals flushed; `RRO` passes its operand through.
+- **Arithmetic.** Integers are exact. FP32 rounds to nearest even, `FFMA` once; `.FTZ` flushes denormal inputs and outputs, and a NaN result is `0x7fffffff`. `MUFU` computes each function exactly, with denormals flushed; `RRO` passes its operand through. `F2F.F32.F16` widens the low or (`.H1`) high half exactly. `BFI` takes the position from bits 0-7 of its second operand and the width from bits 8-15, and stops on a field past bit 31.
 - **Memory.** `Memory` is one flat buffer at `0x3_ffff_c000`, so buffers cross a 4 GiB boundary and catch carries lost in 64-bit addresses. Constant bank 0 holds `%ntid` at `0x28`, `%nctaid` at `0x34`, the stack top at `0x44` and the parameters from `0x140`; `load_cubin` also reads a kernel's other constant banks and its shared-memory size.
 - **Errors.** `EmulatorError` names the instruction and address. It is raised for anything the model does not cover, such as an unknown flag or mode, and for what the hardware leaves undefined: a register read before any write, an unaligned or out-of-bounds access, a shuffle from an inactive thread, threads of one block at different barriers, and a kernel still running after `max_steps`.
 - **Not modelled:** timing and the schedule bytes, caches, atomics, `MUFU`'s error on the card, and texture loads other than `LDG`.
 
-`test_kepler_emu.py` checks it. Without NVIDIA's tools it checks the arithmetic helpers against exact rational arithmetic, runs the smoke kernel, and checks each error. With `PTXAS_SM37` it compiles `sm37_semantics.ptx`, which applies PTX operations to edge-case inputs, runs the SASS, and compares every result with NumPy's evaluation of the PTX: bit for bit, except that any NaN matches any NaN, `min` and `max` may return either zero for +0 and −0, and `MUFU` results may differ by 2 ulps. It also runs the reference kernels, and checks that `ptxas` used each instruction a test is meant to cover.
+`test_kepler_emu.py` checks it. Without NVIDIA's tools it checks the arithmetic helpers against exact rational arithmetic, runs the smoke kernel, and checks each error. With `PTXAS_SM37` it compiles `sm37_semantics.ptx`, which applies PTX operations to edge-case inputs, runs the SASS, and compares every result with NumPy's evaluation of the PTX: bit for bit, except that any NaN matches any NaN, `min` and `max` may return either zero for +0 and −0, and `MUFU` results may differ by 2 ulps. It also runs the reference kernels, and checks that `ptxas` used each instruction a test is meant to cover. `kernels/sm37/test_kernels_sm37.py` runs the kernel pack on it as well.
 
 ```sh
 PTXAS_SM37=/path/to/ptxas python3 -B -m unittest -v test_kepler_emu

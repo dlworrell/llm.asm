@@ -25,7 +25,7 @@ Very little under the engine carries over from upstream:
 | 1 | Engine host code without AVX (`make SSE2=1`) | **Done** ([#2](https://github.com/dlworrell/llm.asm/pull/2)) |
 | 2 | Kepler assembler and disassembler (`sass-toolchain --arch SM37`), checked against NVIDIA's CUDA 11.4 `nvdisasm` | **Done** ([#5](https://github.com/dlworrell/llm.asm/pull/5)) |
 | 3 | `nvidia-gk210` build target and its CI job | **Done** ([#6](https://github.com/dlworrell/llm.asm/pull/6)) |
-| 4 | FP32 Kepler kernel pack (`kernels/sm37/`), tested on an emulator of the K80's machine code | **In progress**: the emulator is done ([#8](https://github.com/dlworrell/llm.asm/pull/8)); the kernels are next |
+| 4 | FP32 Kepler kernel pack (`kernels/sm37/`), tested on an emulator of the K80's machine code | **In progress**: the emulator is done ([#8](https://github.com/dlworrell/llm.asm/pull/8)); the first five kernels (embedding, RMSNorm, Q8_0 mat-vec, argmax) run on it and match NumPy bit for bit ([#13](https://github.com/dlworrell/llm.asm/pull/13)); RoPE, SwiGLU, attention, Q4_K and prefill are next, then a virtual K80 that runs a whole model on the emulator |
 | 5 | Hardware validation of the eight GPUs | **Test image ready** ([#11](https://github.com/dlworrell/llm.asm/pull/11)): it boots from a USB stick and enforces the gate. The tests wait for the hardware gate |
 | 6 | Driver path for R470 from a static Linux binary, or through the open nouveau driver, which does not support GK210 yet; first kernel on a GK210 | Waits for the hardware gate. The nouveau route is planned ([#12](https://github.com/dlworrell/llm.asm/pull/12)) |
 | 7 | One model split by layers across the eight GPUs; optionally each layer split across a board's two GPUs | Waits for the hardware gate |
