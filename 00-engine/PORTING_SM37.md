@@ -425,6 +425,7 @@ Newest last. Each K80 PR adds its entry here, updates §7, and updates the progr
   - **Rehearsal.** The image booted in QEMU (`q35`, OVMF, `-cpu Westmere`, the image as a USB stick) through GRUB and the kernel to the kit. The kit reported `REHEARSAL-OK`, saved its results on the stick and switched the VM off. The saved CPU flags show SSE4.2 and AES-NI and no AVX, as on the Mac Pro.
   - **CI.** A separate workflow, `k80-live`, runs when `scripts/k80/` changes: the unit tests, then the image build and the rehearsal. It uploads the rehearsal's text results, never the image.
   - **Not tested.** Nothing on hardware: no K80, no fan controller, no Proxmox guest, no UTM. The guard's trips are tested only against stubs.
+  - **UTM's CPU flags.** The owner, setting up UTM, asked which CPU flags to force for the Mac Pro 5,1. None: the Westmere model already has SSE to SSE4.2, SSSE3, POPCNT, AES-NI and PCLMULQDQ. Forcing a flag the Mac Pro lacks, such as AMD's `sse4a`, would let the rehearsal pass with code the Mac Pro cannot run. `scripts/k80/README.md` now says so.
 - **Hardware gate (§6).** Not cleared; nothing has been powered.
 
 ### Open decisions

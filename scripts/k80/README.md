@@ -75,7 +75,9 @@ The image runs on any x86-64 virtual machine with UEFI. A rehearsal must end wit
 
 - **On Linux:** `scripts/k80/rehearse.sh` boots the image in QEMU as a USB stick. It uses a `q35` machine, OVMF and a `Westmere` CPU (the Mac Pro 5,1's), and sets `after=poweroff`. It then copies the results to `build/k80/rehearsal/` and checks them. It needs `qemu-system-x86_64`, `ovmf`, `mtools`, `fdisk` and `python3`.
 - **On the M2 Mac, with UTM:** make a new virtual machine with **Emulate**, operating system **Linux** (or Other), architecture **x86_64**.
-  - **System:** the Q35 machine and the Westmere CPU model; leave UEFI boot on; 2 GB of memory is enough.
+  - **System:** the Q35 machine and the Westmere CPU model (`Westmere`, or `Westmere-v2`, which only adds IBRS); leave UEFI boot on; 2 GB of memory is enough.
+  - **CPU flags:** force none. The Westmere model already has what the Mac Pro's Xeons have and the kit could use: SSE to SSE4.2, SSSE3, POPCNT, AES-NI and PCLMULQDQ. Never force a flag the Mac Pro lacks, such as `sse4a` (AMD only), or AVX and anything newer: the rehearsal would then pass with code that fails on the Mac Pro. The results' `system.txt` lists the flags the kit saw.
+  - **No K80 in UTM:** UTM emulates a whole PC and cannot reach a physical card, so a UTM run is always a rehearsal. The K80 test runs on the Mac Pro itself (below).
   - **Disk:** add a copy of `k80-live.iso` as a USB drive, by importing it as a disk image, rather than as a CD, so that the kit can write its results.
   - Emulation is slow: allow a few minutes to boot.
   - UTM's menus change between versions, so the names above may differ.
