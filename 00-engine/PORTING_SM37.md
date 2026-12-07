@@ -1,6 +1,6 @@
 # NVIDIA Kepler (`sm37` / Tesla K80, PCI `10de:102d`) Port Plan
 
-**Status: step 1 done (PR #2, merged as `bfaacd8`: host code without AVX); step 2 in progress; steps 3–8 not started.** The progress table on the repository's front page (`README.md`) summarises this document. Nothing in this document has run on K80 hardware yet. §8 is the work log, and §7 credits every outside source used. Class numbers marked *header* are confirmed against NVIDIA's [`open-gpu-doc`](https://github.com/NVIDIA/open-gpu-doc) class headers; items marked *verify* are not yet confirmed. Both must still be confirmed on the card before code depends on them.
+**Status: step 1 done (PR #2, merged as `bfaacd8`: host code without AVX); step 2 done (PR #5: the Kepler SASS toolchain); steps 3–8 not started.** The progress table on the repository's front page (`README.md`) summarises this document. Nothing in this document has run on K80 hardware yet. §8 is the work log, and §7 credits every outside source used. Class numbers marked *header* are confirmed against NVIDIA's [`open-gpu-doc`](https://github.com/NVIDIA/open-gpu-doc) class headers; items marked *verify* are not yet confirmed. Both must still be confirmed on the card before code depends on them.
 
 Target system: four Tesla K80 boards (eight GK210 GPUs, 8 × 12 GiB) in a Cubix Xpander Desktop Elite Gen3, attached to an Apple Mac Pro 5,1 (two Westmere-EP Xeons, PCIe 2.0) that runs Proxmox VE. All eight GPUs are passed through with VFIO to one Linux guest. That guest is the machine every step below runs on.
 
@@ -60,20 +60,46 @@ Changes from the original plan for this step:
 
 Still open: an end-to-end run of an `SSE2=1` `asm-llm-gpu` on a GPU the engine supports.
 
-### Step 2 — Kepler SASS toolchain (`tools/sass-toolchain`)
+### Step 2 — Kepler SASS toolchain (`tools/sass-toolchain`): done (PR #5)
 
-The current codec encodes 128-bit `SM86`/`SM89` instructions only. Add `--arch SM37`:
+Before this step the codec encoded only the 128-bit instructions of `SM70`, `SM86` and `SM89`. PR #5 adds `--arch SM37` to `sass.py`, with a separate codec, `kepler.py`. The toolchain README's SM37 section describes its use and source format.
 
-- 64-bit instruction words with one control word for each group of seven instructions;
-- the decode-set opcodes first (`FFMA`, `FMUL`, `FADD`, `MUFU`, `LDG`/`LD`, `ST`, `LDS`/`STS`, `SHFL`, `BAR`, `ISETP`, `BRA`, `EXIT`, `S2R`, `IMAD`/`ISCADD`);
-- verification against `nvdisasm` / `cuobjdump -sass` from **CUDA 11.4**, the last toolkit line that targets `sm_37`. This is the same role `nvdisasm` plays for `SM86` today. Neither tool is linked into or shipped with a binary.
+- **Layout.** 64-bit instruction words in 64-byte groups: a control word holding seven schedule bytes, then seven instructions. The schedule bytes are written in the source (`| sched=0xNN`) and kept exactly.
+- **Forms.** 516 instruction forms. They cover the plan's decode set (`FFMA`, `FMUL`, `FADD`, `MUFU`, `LDG`/`LD`, `ST`, `LDS`/`STS`, `SHFL`, `BAR`, `ISETP`, `BRA`, `EXIT`, `S2R`, `IMAD`/`ISCADD`) and every other instruction `ptxas` emits for the reference kernels. Those include moves, integer and logic operations, shifts, conversions, `FSETP`, `FMNMX`, `SEL`, `POPC`, `PRMT`, `SSY` and `NOP`.
+- **Reference code.**
+  - `sm37_reference.ptx` has five kernels: the step 6 smoke kernel, the decode set, a Q8 mat-vec, RMSNorm and softmax pieces, and global loads and stores in every size.
+  - `hello_sm37.sass` is the smoke kernel. It assembles to the 128 bytes that CUDA 11.4 `ptxas` produces.
 
-Encoding references (see §7): Mesa's GK110 code emitter, envytools' `envydis`/`envyas` (`-m gk110`) and the KeplerAs assembler. Each encoding is accepted only when `nvdisasm` from CUDA 11.4 decodes it back to the same instruction.
+The checks:
+
+- **Without NVIDIA's tools** (every CI job that runs the unit tests):
+  - `ptxas`'s words for two kernels, and byte-exact round trips of them;
+  - round trips of random encodings of every form;
+  - that no two forms overlap;
+  - labels, groups and padding, and malformed input.
+- **With CUDA 11.4 `nvdisasm`:** 8 random encodings of every form for each of three seeds (12,384 words). Each must decode in `nvdisasm`, and its text must encode back to the same word. `nvdisasm` must also agree on every control word and address.
+- **With CUDA 11.4 `ptxas`:**
+  - `sm37_reference.ptx` must still compile to the words in the tests;
+  - all five kernels (36 groups, 252 instructions) must decode and reassemble to their own bytes;
+  - with `nvdisasm`, NVIDIA must agree on each kernel.
+- **CI:** a new job, "00-engine SM37 toolchain vs CUDA 11.4 nvdisasm and ptxas", runs both. It fetches `nvdisasm` and `ptxas` 11.4.152 from NVIDIA's redistributable archives, pinned by the SHA-256 that NVIDIA publishes. Neither tool is committed, linked or shipped.
+
+Changes from the original plan for this step:
+
+- `cuobjdump -sass` was not needed: `nvdisasm` reads raw code, which is what the toolchain produces.
+- The field positions came from envytools' GK110 tables, and each was confirmed with `nvdisasm` (see the work log). Mesa's emitter was not needed. KeplerAs was read only for its notation of the schedule bytes.
+- The plan named only `nvdisasm`. `ptxas` was added: reference kernels it compiles give golden words and real instruction mixes to test against.
+
+Still open:
+
+- **What the schedule bits mean.** KeplerAs reads them as stall cycles, barriers and a dual-issue bit. That reading is recorded in the toolchain README, unverified, and the toolchain does not interpret the bytes. So there is no hazard audit for SM37. Until the reading is checked on a K80 (step 5), `ptxas`'s schedule bytes for equivalent code are the reference.
+- **More forms.** The step 4 kernels may need instructions the reference kernels do not use, such as atomics, `VOTE`, `LDC` or texture loads. Each is added with the same checks.
+- **`ptxas` padding.** `ptxas` can end a kernel with a 64-byte group that has no control word (see the work log). The toolchain rejects it; anything that reads `ptxas` output must drop it first, as the tests do.
 
 ### Step 3 — Target manifest and CI
 
 - `targets/nvidia-gk210.mk` (`GPU_ISA := sm37`, `GPU_DRIVER := nvidia_gk210`, no `GSP_FIRMWARE`).
-- A required CI job that builds the `sm37` kernel pack and runs `verify-sass --arch SM37` with CUDA 11.4's `nvdisasm`. The `nvidia/cuda:11.4.3-devel-ubuntu20.04` image provides it.
+- A required CI job that builds the `sm37` kernel pack and runs `verify-sass --arch SM37` with CUDA 11.4's `nvdisasm`. Step 2's CI job already fetches `nvdisasm` and `ptxas` 11.4.152 from NVIDIA's redistributable archives, which are smaller than the `nvidia/cuda:11.4.3-devel-ubuntu20.04` image the plan named; this step adds the kernel pack to it.
 - A `workflow_dispatch`-only job on a `[self-hosted, k80]` runner in the Proxmox guest for the hardware tests in steps 5–7. It is never triggered by a push or pull request.
 
 ### Step 4 — Kernel design (`kernels/sm37/`)
@@ -149,10 +175,11 @@ Nothing below is a dependency of a core binary (see `CONTRIBUTING.md`). **How it
 | Source | Licence | What it provides | How it was used | Steps |
 |---|---|---|---|---|
 | [NVIDIA/open-gpu-doc](https://github.com/NVIDIA/open-gpu-doc) | MIT | Kepler class headers: `cla1c0.h` + `cla1c0qmd.h` (compute, QMD v00_06), `cla16f.h` (GPFIFO, USERD layout), `cla0b5.h` (copy) | **Read.** The class numbers, QMD version and `GPPut` offset in §1 come from these headers. | 4, 6 |
-| Mesa nouveau [`src/gallium/drivers/nouveau/codegen/nv50_ir_emit_gk110.cpp`](https://gitlab.freedesktop.org/mesa/mesa/-/blob/main/src/gallium/drivers/nouveau/codegen/nv50_ir_emit_gk110.cpp) | MIT | A maintained GK110 instruction encoder, including scheduling words | Located; not used yet | 2 |
-| [envytools/envytools](https://github.com/envytools/envytools) | MIT | `envydis` / `envyas -m gk110`, the `rnndb` register database, the `nvbios` VBIOS decoder | Not used yet | 2, 8 |
-| [xiuxiazhang/KeplerAs](https://github.com/xiuxiazhang/KeplerAs), [PAA-NCIC/PPoPP2017_artifact](https://github.com/PAA-NCIC/PPoPP2017_artifact) | MIT | Kepler assembler derived from maxas; an SGEMM at 88% of peak, with its scheduling analysis | Not used yet | 2, 4 |
+| Mesa nouveau [`src/gallium/drivers/nouveau/codegen/nv50_ir_emit_gk110.cpp`](https://gitlab.freedesktop.org/mesa/mesa/-/blob/main/src/gallium/drivers/nouveau/codegen/nv50_ir_emit_gk110.cpp) | MIT | A maintained GK110 instruction encoder, including scheduling words | Located; not used. Step 2 did not need it: envytools and `nvdisasm` were enough. | 2 |
+| [envytools/envytools](https://github.com/envytools/envytools) | MIT | `envydis` / `envyas -m gk110`, the `rnndb` register database, the `nvbios` VBIOS decoder | **Read** (`envydis/gk110.c`, at `f102b82`): the starting point for the SM37 field positions and opcodes in `kepler.py` (PR #5). Every field was then confirmed with CUDA 11.4 `nvdisasm`. No code was copied. | 2, 8 |
+| [xiuxiazhang/KeplerAs](https://github.com/xiuxiazhang/KeplerAs), [PAA-NCIC/PPoPP2017_artifact](https://github.com/PAA-NCIC/PPoPP2017_artifact) | MIT | Kepler assembler derived from maxas; an SGEMM at 88% of peak, with its scheduling analysis | **Read** (KeplerAs at `74786bb`) for its notation of the schedule bytes and its reading of their bits, recorded as unverified in the toolchain README (PR #5). No code was copied. The SGEMM is still a reference for step 4. | 2, 4 |
 | [0xD0GF00D/DocumentSASS](https://github.com/0xD0GF00D/DocumentSASS) | MIT | Extracts the instruction and latency tables embedded in `nvdisasm` | Not used yet. Whether CUDA 11.4's `nvdisasm` still carries `sm_37` tables is unchecked. | 2 |
+| NVIDIA CUDA 11.4.152 `nvdisasm` and `ptxas`, from the redistributable archives `cuda_nvdisasm` and `cuda_nvcc` | NVIDIA CUDA EULA (proprietary; free download) | The last disassembler and compiler that support `sm_37` | **Used as test tools** (PR #5): `ptxas` compiled the reference kernels, and `nvdisasm` checks every encoding. They are downloaded by CI and by whoever runs the tests; neither is committed, linked or shipped. | 2, 3 |
 | NVIDIA *Kepler GK110/GK210 Architecture Whitepaper* | NVIDIA publication | GK210 register-file and shared-memory sizes | Not used yet | 4 |
 | [dogkeeper886/ollama37](https://github.com/dogkeeper886/ollama37) | MIT | K80-tested Ollama fork on CUDA 11.4; issues #563, #567, #584 and #585 study K80 q4_K/q6_K mat-vec bandwidth | **Read** (issues) as the reference for step 4; planned baseline for step 5 | 4, 5 |
 | [babal35/llamacpp-kepler](https://github.com/babal35/llamacpp-kepler) | MIT | llama.cpp for `sm_35`/`sm_37`, with a dual-GK210 tensor split | Planned baseline for step 5 | 5 |
@@ -222,7 +249,19 @@ Newest last. Each K80 PR adds its entry here, updates §7, and updates the progr
   - where this record is kept.
 
   Upstream's README follows it, unchanged. Every K80 PR now updates that table as well as this log.
-- **Step 2** has started; its PR adds its own entry.
+- **Step 2: Kepler SASS toolchain.** PR #5, described under step 2 in §2.
+  - **Tools.** CUDA 11.4.152 `ptxas` and `nvdisasm`, the last release with `sm_37`, from NVIDIA's redistributable archives, checked against the SHA-256 in NVIDIA's `redistrib_11.4.4.json`. CUDA 12's `nvdisasm` does not decode SM37.
+  - **Reference code.** Five PTX kernels, now `sm37_reference.ptx`, compiled with `ptxas -arch=sm_37`: 36 groups and 252 instructions.
+  - **Field layout.** Started from envytools' GK110 tables (`gk110.c`). A probe then flipped each of the 64 bits of `ptxas`'s instructions, one at a time, and read `nvdisasm`'s text for each. This gave each field's position and width, and each flag bit. It agreed with envytools. `nvdisasm` prints nothing at all if any word in its input is invalid, so the probe bisects to find that word.
+  - **Every form.** 8 random encodings of each of the 516 forms, with random guards, fields and flag bits, for each of three seeds. `nvdisasm` must decode each, and its text must encode back to the same word. The table was corrected until every sample passed. Among the corrections: a wrong fixed bit in `IMAD`, and `BAR`'s bit 22, which is not the `.S` flag it is on other instructions.
+  - **Negative controls.** Three deliberately wrong table entries each made the check fail: `MUFU`'s function names swapped, the constant-bank field moved, and an `FFMA` flag on the wrong bit.
+  - **Findings:**
+    - `ptxas` branches to a group's first instruction through the group's own address, its control word (`BRA 0x40`). An early check that rejected such targets was wrong; the assembler now resolves labels the same way, and rejects group + 8.
+    - `ptxas` can end a kernel with a 64-byte group of `BRA`-to-self and `NOP`s that has no control word (`gemv_q8` in the reference kernels). It follows `EXIT` and never runs. `nvdisasm` decodes it as eight instructions; the toolchain rejects it, and the tests remove it.
+    - `nvdisasm` prints any NaN as `QNAN` or `SNAN`, without its payload, so NaN immediates are compared by sign.
+    - `nvdisasm` spells an `IADD` that negates a register as `ISUB` when the other operand is a constant, and prints absolute shared-memory addresses unsigned.
+  - **Not established:** what the schedule bits mean. So there is no SM37 hazard audit (§2).
+  - **CI.** The new job's commands were run in a fresh clone before pushing, and pass.
 
 ### Open decisions
 
