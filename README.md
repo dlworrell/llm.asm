@@ -26,7 +26,7 @@ Very little under the engine carries over from upstream:
 | 4 | FP32 Kepler kernel pack (`kernels/sm37/`) | Not started |
 | 5 | Hardware validation of the eight GPUs | Waits for the hardware gate |
 | 6 | Driver path for R470 from a static Linux binary; first kernel on a GK210 | Waits for the hardware gate |
-| 7 | One model split by layers across the eight GPUs | Waits for the hardware gate |
+| 7 | One model split by layers across the eight GPUs; optionally each layer split across a board's two GPUs | Waits for the hardware gate |
 | 8 | Booting on Kepler with no OS (UEFI) | Last; research |
 
 **Hardware gate:** nothing has been powered yet. The cards are passively cooled. First come 3D-printed ducts with one HP fan per card, temperature sensors on an RP2040 fan controller, and a check of the expander's per-card power limit.
