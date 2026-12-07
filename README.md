@@ -4,22 +4,25 @@
 
 **This fork ports [llm.asm](https://github.com/alesha-pro/llm.asm) to NVIDIA's Kepler GPUs: eight GK210 GPUs on four Tesla K80 boards.** llm.asm is an LLM inference engine written in x86-64 assembly and hand-encoded NVIDIA GPU machine code (SASS), with no CUDA, no `libc` and no Python underneath. This fork aims to run the same engine, with the same GGUF model files, split by layers across all eight K80 GPUs: hardware that NVIDIA's current drivers and CUDA releases no longer support.
 
-**Looking for anything else?** This repository is only for the Kepler / Tesla K80 port and its discussion. For llm.asm itself, the GPUs and CPUs it supports, the bare-metal OS, the other phases (`01`–`06`), builds, benchmarks and support, go to the upstream project's [`main` branch](https://github.com/alesha-pro/llm.asm/tree/main). The rest of this tree is upstream's code, changed here only where the port needs it; its documentation is upstream's and describes hardware this fork does not use.
+**Looking for anything else?** This repository is only for the Kepler / Tesla K80 port and its discussion. For llm.asm itself, its other GPUs, the bare-metal OS, the other phases (`01`–`06`), builds, benchmarks and support, go to the upstream project's [`main` branch](https://github.com/alesha-pro/llm.asm/tree/main). The rest of this tree is upstream's code, changed here only where the port needs it; its documentation is upstream's and may describe hardware this fork does not target.
 
 The test system is four K80s in a Cubix Xpander Desktop Elite PCIe expander, attached to a Mac Pro 5,1 (two Westmere Xeons) running Proxmox VE, with all eight GPUs passed through to one Linux guest.
 
-| | |
-|---|---|
-| GPUs | 8 × Kepler GK210 (`sm_37`) on four Tesla K80 boards, 12 GiB each, FP32 arithmetic only |
-| GPU machine code | 64-bit instructions, plus one scheduling word for every seven |
-| NVIDIA driver | R470, the last driver for Kepler |
-| Links between GPUs | all eight share one PCIe 2.0 x16 link |
+Very little under the engine carries over from upstream:
+
+| | Upstream | This fork: Tesla K80 |
+|---|---|---|
+| GPU | Ampere, Ada and Blackwell (`sm_86`, `sm_89`, `sm_120`), with Tensor Cores | 8 × Kepler GK210 (`sm_37`), 12 GiB each, FP32 arithmetic only |
+| GPU machine code | 128-bit instructions with scheduling bits inside each one | 64-bit instructions, plus one scheduling word for every seven |
+| NVIDIA driver | R595 / R610, with GSP firmware | R470, the last driver for Kepler; no GSP |
+| Host CPU | AVX2, FMA and F16C required | Westmere: SSE4.2, no AVX |
+| Links between GPUs | — | all eight share one PCIe 2.0 x16 link |
 
 ## Progress
 
 | Step | What | Status |
 |---|---|---|
-| 1 | Engine host code for the Westmere CPUs (`make SSE2=1`) | **Done** ([#2](https://github.com/dlworrell/llm.asm/pull/2)) |
+| 1 | Engine host code without AVX (`make SSE2=1`) | **Done** ([#2](https://github.com/dlworrell/llm.asm/pull/2)) |
 | 2 | Kepler assembler and disassembler (`sass-toolchain --arch SM37`), checked against NVIDIA's CUDA 11.4 `nvdisasm` | **Done** ([#5](https://github.com/dlworrell/llm.asm/pull/5)) |
 | 3 | `nvidia-gk210` build target and its CI job | **Done** ([#6](https://github.com/dlworrell/llm.asm/pull/6)) |
 | 4 | FP32 Kepler kernel pack (`kernels/sm37/`), tested on an emulator of the K80's machine code | **In progress**: the emulator is done ([#8](https://github.com/dlworrell/llm.asm/pull/8)); the kernels are next |
