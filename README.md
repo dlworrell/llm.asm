@@ -22,7 +22,7 @@ Very little under the engine carries over from upstream:
 |---|---|---|
 | 1 | Engine host code without AVX (`make SSE2=1`) | **Done** ([#2](https://github.com/dlworrell/llm.asm/pull/2)) |
 | 2 | Kepler assembler and disassembler (`sass-toolchain --arch SM37`), checked against NVIDIA's CUDA 11.4 `nvdisasm` | **Done** ([#5](https://github.com/dlworrell/llm.asm/pull/5)) |
-| 3 | `nvidia-gk210` build target and its CI job | Not started |
+| 3 | `nvidia-gk210` build target and its CI job | **Done** ([#6](https://github.com/dlworrell/llm.asm/pull/6)) |
 | 4 | FP32 Kepler kernel pack (`kernels/sm37/`) | Not started |
 | 5 | Hardware validation of the eight GPUs | Waits for the hardware gate |
 | 6 | Driver path for R470 from a static Linux binary; first kernel on a GK210 | Waits for the hardware gate |

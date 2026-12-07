@@ -1,6 +1,6 @@
 # NVIDIA Kepler (`sm37` / Tesla K80, PCI `10de:102d`) Port Plan
 
-**Status: step 1 done (PR #2, merged as `bfaacd8`: host code without AVX); step 2 done (PR #5: the Kepler SASS toolchain); steps 3–8 not started.** The progress table on the repository's front page (`README.md`) summarises this document. Nothing in this document has run on K80 hardware yet. §8 is the work log, and §7 credits every outside source used. Class numbers marked *header* are confirmed against NVIDIA's [`open-gpu-doc`](https://github.com/NVIDIA/open-gpu-doc) class headers; items marked *verify* are not yet confirmed. Both must still be confirmed on the card before code depends on them.
+**Status: step 1 done (PR #2, merged as `bfaacd8`: host code without AVX); step 2 done (PR #5: the Kepler SASS toolchain); step 3 done (PR #6: the `nvidia-gk210` target and its kernel pack); steps 4–8 not started.** The progress table on the repository's front page (`README.md`) summarises this document. Nothing in this document has run on K80 hardware yet. §8 is the work log, and §7 credits every outside source used. Class numbers marked *header* are confirmed against NVIDIA's [`open-gpu-doc`](https://github.com/NVIDIA/open-gpu-doc) class headers; items marked *verify* are not yet confirmed. Both must still be confirmed on the card before code depends on them.
 
 Target system: four Tesla K80 boards (eight GK210 GPUs, 8 × 12 GiB) in a Cubix Xpander Desktop Elite Gen3, attached to an Apple Mac Pro 5,1 (two Westmere-EP Xeons, PCIe 2.0) that runs Proxmox VE. All eight GPUs are passed through with VFIO to one Linux guest. That guest is the machine every step below runs on.
 
@@ -96,11 +96,49 @@ Still open:
 - **More forms.** The step 4 kernels may need instructions the reference kernels do not use, such as atomics, `VOTE`, `LDC` or texture loads. Each is added with the same checks.
 - **`ptxas` padding.** `ptxas` can end a kernel with a 64-byte group that has no control word (see the work log). The toolchain rejects it; anything that reads `ptxas` output must drop it first, as the tests do.
 
-### Step 3 — Target manifest and CI
+### Step 3 — Target manifest and CI: done (PR #6)
 
-- `targets/nvidia-gk210.mk` (`GPU_ISA := sm37`, `GPU_DRIVER := nvidia_gk210`, no `GSP_FIRMWARE`).
-- A required CI job that builds the `sm37` kernel pack and runs `verify-sass --arch SM37` with CUDA 11.4's `nvdisasm`. Step 2's CI job already fetches `nvdisasm` and `ptxas` 11.4.152 from NVIDIA's redistributable archives, which are smaller than the `nvidia/cuda:11.4.3-devel-ubuntu20.04` image the plan named; this step adds the kernel pack to it.
-- A `workflow_dispatch`-only job on a `[self-hosted, k80]` runner in the Proxmox guest for the hardware tests in steps 5–7. It is never triggered by a push or pull request.
+The plan was:
+
+- `targets/nvidia-gk210.mk` (`GPU_ISA := sm37`, `GPU_DRIVER := nvidia_gk210`, no `GSP_FIRMWARE`);
+- a required CI job that builds the `sm37` kernel pack and runs `verify-sass --arch SM37` with CUDA 11.4's `nvdisasm`;
+- a `workflow_dispatch`-only job on a `[self-hosted, k80]` runner in the Proxmox guest for the hardware tests in steps 5–7, never triggered by a push or pull request.
+
+PR #6 adds the `nvidia-gk210` target. Until steps 4 and 6 bring the inference kernels and a driver path, `make TARGET=nvidia-gk210` builds two things:
+
+- **The kernel pack, `kernels/sm37/`.** NASM with `sass_sm37.inc`, like the SM86 pack. It has one kernel, `k_smoke`, the step 6 smoke kernel. Its instructions and schedule bytes are those `ptxas` emits, and its bytes equal `hello_sm37.sass`.
+- **The host programs that do not use the GPU,** `asm-llm-server` and `llm-asm`, built with `SSE2=1` for the Westmere host. For this the CLI gained the `SSE2` option, which applies to the dense engine's GGUF loader that it links.
+
+The GPU engines (`asm-llm-gpu`, `qwen35`, `multi-arch`) and the legacy boot ISO are left out (`UNPORTED_BINS`): they need the SM86 pack and the R595/R610 driver. There is no bare-metal driver yet (step 8), so the target builds no `BOOTX64.EFI`.
+
+`sass_sm37.inc` has:
+
+- one macro per instruction form, encoded as in `kepler.py`. Operands are range-checked, so a bad operand stops the build;
+- `K_EMIT`, which inserts each group's control word. The word is an EQU, defined once the group's seventh instruction is in, and NASM resolves the forward reference. So a label at the start of a group names the group's address, as `ptxas` does;
+- `K_END_KERNEL`, `K_ALIGN` and `K_PACK_END`. `K_ALIGN` pads with whole NOP groups, so a pack decodes as one image.
+
+The engine `Makefile`:
+
+- `KERNEL_PACK` names a kernel pack with its own `Makefile`, and `verify-sass` then checks that pack instead of the engines' SASS;
+- new targets: `kernel-pack`, and `verify-sse2`, which scans the Linux binaries with `check_isa.py --profile sse2`;
+- the default target's six binaries are byte-identical to `main`'s.
+
+The checks, all in CI:
+
+- `make -C kernels/sm37 test`:
+  - `k_smoke` must equal `ptxas`'s bytes (through `hello_sm37.sass`);
+  - `test_sass_sm37.asm` must equal its listing. It uses every macro with edge-case operands, labels, forward and backward branches, and both alignment cases;
+  - seven bad operands must each stop NASM.
+- `make TARGET=nvidia-gk210 verify-sass NVDISASM=...`: CUDA 11.4 `nvdisasm` must agree on every word.
+- `make TARGET=nvidia-gk210 verify-static verify-sse2`: both host programs are static and use nothing newer than SSE2.
+
+Changes from the original plan:
+
+- The pack is written with NASM macros, like the SM86 pack, not assembled from the toolchain's text format. The build stays NASM-only, and the toolchain checks the result.
+- The CI job is step 2's, extended. It fetches NVIDIA's redistributable archives, which are smaller than the `nvidia/cuda:11.4.3-devel-ubuntu20.04` image the plan named.
+- "Required": `main` has no branch protection, so no CI job is required. Requiring one is a repository setting, for the owner.
+- The self-hosted K80 runner job moves to step 5, which has the first hardware tests to run. No runner exists yet.
+- The host programs were not in the plan for this step.
 
 ### Step 4 — Kernel design (`kernels/sm37/`)
 
@@ -179,7 +217,7 @@ Nothing below is a dependency of a core binary (see `CONTRIBUTING.md`). **How it
 | [envytools/envytools](https://github.com/envytools/envytools) | MIT | `envydis` / `envyas -m gk110`, the `rnndb` register database, the `nvbios` VBIOS decoder | **Read** (`envydis/gk110.c`, at `f102b82`): the starting point for the SM37 field positions and opcodes in `kepler.py` (PR #5). Every field was then confirmed with CUDA 11.4 `nvdisasm`. No code was copied. | 2, 8 |
 | [xiuxiazhang/KeplerAs](https://github.com/xiuxiazhang/KeplerAs), [PAA-NCIC/PPoPP2017_artifact](https://github.com/PAA-NCIC/PPoPP2017_artifact) | MIT | Kepler assembler derived from maxas; an SGEMM at 88% of peak, with its scheduling analysis | **Read** (KeplerAs at `74786bb`) for its notation of the schedule bytes and its reading of their bits, recorded as unverified in the toolchain README (PR #5). No code was copied. The SGEMM is still a reference for step 4. | 2, 4 |
 | [0xD0GF00D/DocumentSASS](https://github.com/0xD0GF00D/DocumentSASS) | MIT | Extracts the instruction and latency tables embedded in `nvdisasm` | Not used yet. Whether CUDA 11.4's `nvdisasm` still carries `sm_37` tables is unchecked. | 2 |
-| NVIDIA CUDA 11.4.152 `nvdisasm` and `ptxas`, from the redistributable archives `cuda_nvdisasm` and `cuda_nvcc` | NVIDIA CUDA EULA (proprietary; free download) | The last disassembler and compiler that support `sm_37` | **Used as test tools** (PR #5): `ptxas` compiled the reference kernels, and `nvdisasm` checks every encoding. They are downloaded by CI and by whoever runs the tests; neither is committed, linked or shipped. | 2, 3 |
+| NVIDIA CUDA 11.4.152 `nvdisasm` and `ptxas`, from the redistributable archives `cuda_nvdisasm` and `cuda_nvcc` | NVIDIA CUDA EULA (proprietary; free download) | The last disassembler and compiler that support `sm_37` | **Used as test tools** (PR #5): `ptxas` compiled the reference kernels, and `nvdisasm` checks every encoding. They are downloaded by CI and by whoever runs the tests; neither is committed, linked or shipped. `k_smoke` in `kernels/sm37/` copies the instructions and schedule bytes `ptxas` emits for the smoke kernel (PR #6). | 2, 3 |
 | NVIDIA *Kepler GK110/GK210 Architecture Whitepaper* | NVIDIA publication | GK210 register-file and shared-memory sizes | Not used yet | 4 |
 | [dogkeeper886/ollama37](https://github.com/dogkeeper886/ollama37) | MIT | K80-tested Ollama fork on CUDA 11.4; issues #563, #567, #584 and #585 study K80 q4_K/q6_K mat-vec bandwidth | **Read** (issues) as the reference for step 4; planned baseline for step 5 | 4, 5 |
 | [babal35/llamacpp-kepler](https://github.com/babal35/llamacpp-kepler) | MIT | llama.cpp for `sm_35`/`sm_37`, with a dual-GK210 tensor split | Planned baseline for step 5 | 5 |
@@ -262,6 +300,14 @@ Newest last. Each K80 PR adds its entry here, updates §7, and updates the progr
     - `nvdisasm` spells an `IADD` that negates a register as `ISUB` when the other operand is a constant, and prints absolute shared-memory addresses unsigned.
   - **Not established:** what the schedule bits mean. So there is no SM37 hazard audit (§2).
   - **CI.** The new job's commands were run in a fresh clone before pushing, and pass.
+- **Merges.** The owner merged PR #4 (`12ecf8f`) and PR #5 (`66e1700`), both as merge commits.
+- **Step 3: the `nvidia-gk210` target.** PR #6, described under step 3 in §2.
+  - **Design.** The pack follows the SM86 one: NASM macros at build time, and the Python toolchain and `nvdisasm` only to check the result. The macros place each group's control word with an EQU defined at the end of the group. NASM resolves that forward reference, so the source lists only instructions.
+  - **Finding: constant offsets.** The constant-bank offset is a signed 14-bit word index, so a `c[0x0]` offset above `0x7ffc` would read as negative. The first version of the macro check allowed up to `0xfffc`; comparing the test file with `kepler.py` caught it.
+  - **Finding: the CLI used AVX.** `llm-asm` links the dense engine's GGUF loader, which it built with AVX. Built with `SSE2=1` it has none, and its tests pass (17 run, 2 skipped). `asm-llm-server` already had none.
+  - **Negative controls.** A wrong base word in the `S2R` macro fails both byte comparisons, and each bad operand stops NASM with its own message.
+  - **Unchanged targets.** The default target's six binaries are byte-identical to `66e1700`'s.
+  - **CI.** The job's new commands were run in a fresh clone before pushing.
 
 ### Open decisions
 

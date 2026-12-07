@@ -101,6 +101,7 @@ curl -N http://127.0.0.1:8080/v1/chat/completions \
 ├── targets/                    # Plug-and-play hardware target manifests
 │   ├── nvidia-ga10x.mk         # Production: NVIDIA Ampere SM86 (RTX 3060–3090 Ti, A40, A4000–A6000)
 │   ├── nvidia-ad10x.mk         # Contributor scaffold: NVIDIA Ada Lovelace SM89 (RTX 4070–4090, L40S)
+│   ├── nvidia-gk210.mk         # In progress: NVIDIA Kepler SM37 (Tesla K80); kernel pack only (PORTING_SM37.md)
 │   └── template.mk             # Blank manifest template for Blackwell / AMD RDNA3 / Intel Arc
 ├── baremetal/                  # Zero-Linux UEFI Bootable Inference OS (llm.asm)
 │   ├── hal/
@@ -144,6 +145,7 @@ curl -N http://127.0.0.1:8080/v1/chat/completions \
 |---|---|---|---|---|---|
 | `nvidia-ga10x` | **RTX 3090 / 3090 Ti / 3080 Ti / 3080 / 3070 Ti / 3070 / 3060 Ti / 3060 / A40 / A4000–A6000** | `sm86` | Verified (RTX 3090) | Verified (RTX 3090) | **Production** |
 | `nvidia-ad10x` | **RTX 4090 / 4080 / 4070 / L40S** | `sm89` | Scaffold ready | Encoding base ready | **Help Wanted (PR #1!)** |
+| `nvidia-gk210` | **Tesla K80** | `sm37` | — | — (kernel pack and host programs build; no driver path yet) | **In progress** ([`PORTING_SM37.md`](PORTING_SM37.md)) |
 | `nvidia-gb20x` | **RTX 5090 / 5080** | `sm120` | — | Verified (RTX 5090, `asm-llm-gpu`) | **Bare-metal Help Wanted** |
 | `amd-rdna3` | **RX 7900 XTX / XT (`gfx1100`)** | `rdna3` | — | — | **Help Wanted** |
 | `intel-xe` | **Intel Arc (`Xe-HPG`)** | `xe` | — | — | **Help Wanted** |
