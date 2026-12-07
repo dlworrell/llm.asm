@@ -1,4 +1,4 @@
-// Step 4b kernels of the Kepler GK210 (SM37, Tesla K80) pack, in PTX.
+// Step 4b and 4c kernels of the Kepler GK210 (SM37, Tesla K80) pack, in PTX.
 //
 // kernels_sm37.asm holds the same kernels as NASM source. Each was written
 // here first and compiled with CUDA 11.4 ptxas, the last release that targets
