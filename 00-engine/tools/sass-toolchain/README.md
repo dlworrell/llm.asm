@@ -111,6 +111,8 @@ NVDISASM_SM37=/path/to/nvdisasm PTXAS_SM37=/path/to/ptxas python3 -B -m unittest
 
 The CI job `engine-sm37` runs these tests. It downloads `nvdisasm` and `ptxas` 11.4.152 from NVIDIA's redistributable archives (`cuda_nvdisasm`, `cuda_nvcc`), checked against the SHA-256 that NVIDIA publishes in `redistrib_11.4.4.json`. Neither tool is committed, linked or shipped.
 
+The K80 kernel pack, `kernels/sm37/`, is written with NASM macros (`sass_sm37.inc`) and checked with this codec, as the SM86 pack is checked with the SM86 one.
+
 The field positions started from envytools' GK110 tables. Each was then confirmed by flipping every bit of `ptxas`-compiled instructions and reading `nvdisasm`'s text. `PORTING_SM37.md` §8 has the details.
 
 ## Rig results
