@@ -29,7 +29,12 @@ MACROS = {
     0x740000000003c002: ("K_MOV32I", "DL"),
     0x8640000000000002: ("K_S2R", "DS"),
     0xe500000000000002: ("K_SEL", "DABR"),
-    0xe080000000000002: ("K_IADD", "DAB", {50: "K_IADD_CC", 46: "K_IADD_X"}),
+    0xe080000000000002: ("K_IADD", "DAB", {50: "K_IADD_CC", 46: "K_IADD_X", 52: "K_IADD_NA"}),
+    0x6080000000000002: (None, "DAK", {50: "K_IADD_CC_C0", 46: "K_IADD_X_C0"}),
+    0x61c0180000000002: ("K_IMUL_C0", "DAK"),
+    0xda28000000000002: ("K_ICMP_EQ", "DABC"),
+    0x5a28000000000002: ("K_ICMP_EQ_C0", "DAKC"),
+    0x5108000000000002: ("K_IMAD_C0", "DAKC"),
     0x4000000000000001: ("K_IADD32I", "DAN", {55: "K_IADD32I_CC"}),
     0xa108000000000001: ("K_IMAD_I", "DAIC"),
     0xa000000000000001: (None, "DAIC", {50: "K_IMAD_U32_CC_I"}),
@@ -38,6 +43,7 @@ MACROS = {
     0x9210000000000002: ("K_IMAD_U32_HI_X_R_C0", "DACK"),
     0x60c0000000000002: ("K_ISCADD_C0", "DAKH", {50: "K_ISCADD_CC_C0"}),
     0xc140000000000001: ("K_SHR_U32_I", "DAI"),
+    0xc240000000000001: ("K_SHL_I", "DAI"),
     0xb7c0000000000001: ("K_SHF_L", "DAYC"),
     0xc7c0000000000001: ("K_SHF_R", "DAYC"),
     0x2000000000000000: ("K_LOP32I_AND", "DAL"),
@@ -47,14 +53,23 @@ MACROS = {
     0x5b58000000000002: ("K_ISETP_NE_AND_C0", "PQAKR"),
     0xdb60000000000002: ("K_ISETP_GE_U32_AND", "PQABR"),
     0x5b60000000000002: ("K_ISETP_GE_U32_AND_C0", "PQAKR"),
-    0xe2c0000000000002: ("K_FADD", "DAB"),
+    0xb360000000000001: ("K_ISETP_GE_U32_AND_I", "PQAIR"),
+    0xe2c0000000000002: ("K_FADD", "DAB", {48: "K_FSUB", 51: "K_FRSUB", 22: "K_FADD_S"}),
+    0xc2c0000000000001: ("K_FADD_I", "DAF"),
+    0x2000000000000002: ("K_FMUL32I", "DAG"),
+    0xc300000000000001: ("K_FMNMX_I", "DAFR"),
     0xe340000000000002: ("K_FMUL", "DAB"),
+    0x6340000000000002: ("K_FMUL_C0", "DAK"),
+    0xe300000000000002: ("K_FMNMX", "DABR"),
     0xcc00000000000002: ("K_FFMA", "DABC"),
     0x8c00000000000002: ("K_FFMA_R_C0", "DACK"),
     0xdda0000000000002: ("K_FSETP_GT_AND", "PQABR"),
     0xdda1000000000002: ("K_FSETP_GT_OR", "PQABR"),
     0xdd90000000000002: ("K_FSETP_EQ_AND", "PQABR"),
     0x8400000002800002: ("K_MUFU_RSQ", "DA"),
+    0x8400000001000002: ("K_MUFU_EX2", "DA"),
+    0x8400000002000002: ("K_MUFU_RCP", "DA"),
+    0xe480040000000002: ("K_RRO_EX2", "DB"),
     0xe5c000000000a802: ("K_I2F_F32_S32", "DB"),
     0xe5c0000000008802: ("K_I2F_F32_S8", "DB0"),
     0xe5c0100000008802: ("K_I2F_F32_S8", "DB1"),
@@ -64,13 +79,19 @@ MACROS = {
     0xc480000000000000: ("K_LD_E", "DAE"),
     0xe480000000000000: ("K_ST_E", "AED"),
     0xe680000000000000: ("K_ST_E_128", "AED"),
+    0xe580000000000000: ("K_ST_E_64", "AED", {22: "K_ST_E_64_S"}),
+    0xc680000000000000: ("K_LD_E_128", "DAE"),
     0x600310be7f800001: ("K_LDG_E_128_P", "DA"),
     0x600310bd7f800001: ("K_LDG_E_128_T", "DA"),
     0x6002908d7f800001: ("K_LDG_E_64_T", "DA"),
+    0x6002908e7f800001: ("K_LDG_E_64_P", "DA"),
     0x600110867f800001: ("K_LDG_E_U16_P", "DA"),
+    0x600110857f800001: ("K_LDG_E_U16_T", "DA"),
     0x600090857f800001: ("K_LDG_E_S8_T", "DA"),
     0x7a60000000000002: ("K_LDS", "DAO"),
+    0x7a70000000000002: ("K_LDS_128", "DAO"),
     0x7ae0000000000002: ("K_STS", "AOD", {22: "K_STS_S"}),
+    0x7ae8000000000002: ("K_STS_64", "AOD"),
     0x7880000780000002: ("K_SHFL_BFLY_I", "ZDAJM"),
     0x8580000000003c02: ("K_NOP", "", {22: "K_NOP_S"}),
     0x180000000000003c: ("K_EXIT", ""),
@@ -100,7 +121,9 @@ def operand(key, n, labels):
         return number(signed(n, 14) * 4)
     if key == "I":
         return number(signed(n, 20))
-    if key in "LN":
+    if key == "F":
+        return f"{n << 12:#x}"        # the FP32 immediate's top 20 bits
+    if key in "LNG":
         return f"{n:#x}"
     if key in "E":
         return number(signed(n, 32))
