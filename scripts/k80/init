@@ -1,0 +1,26 @@
+#!/bin/sh
+# /init of the K80 live test image (scripts/k80/mklive.sh). It mounts the
+# kernel's file systems, loads the storage, USB and keyboard drivers, and
+# runs the kit. PID 1 must not exit, so it ends in a shell loop.
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /dev/shm
+mount -t tmpfs tmpfs /run
+mount -t tmpfs tmpfs /tmp
+hostname k80-live
+while read -r m; do
+    /sbin/modprobe -q "$m" 2>/dev/null
+done </etc/k80/modules.boot
+
+case " $(cat /proc/cmdline) " in
+    *" k80.shell "*) echo "k80.shell: the kit does not run. Type poweroff to switch off." ;;
+    *) /opt/k80/kit.sh ;;
+esac
+
+while :; do
+    setsid cttyhack sh -l
+done

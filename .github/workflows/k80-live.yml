@@ -1,0 +1,68 @@
+name: K80 live kit
+
+# The K80 test image (scripts/k80, plan step 5). The image holds NVIDIA's
+# driver and CUDA runtime, so this workflow builds and boots it but never
+# uploads it: only the rehearsal's text results are kept.
+
+on:
+  push:
+    branches: [main]
+    paths: ["scripts/k80/**", ".github/workflows/k80-live.yml"]
+  pull_request:
+    paths: ["scripts/k80/**", ".github/workflows/k80-live.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: k80-live-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  kit-tests:
+    name: kit.sh and guard.sh under BusyBox, against stubs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install BusyBox
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends busybox-static
+          busybox true
+      - name: Gate, fan controller, power cap and guard tests
+        working-directory: scripts/k80
+        run: python3 -m unittest -v test_kit
+
+  live-image:
+    name: Build the image and rehearse it in QEMU (Westmere, UEFI, no GPU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install QEMU, OVMF and mtools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf mtools fdisk
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      - name: Build the image (CUDA samples on Ubuntu 20.04, then Debian 12 with driver 470)
+        run: scripts/k80/mklive.sh
+      - name: Rehearse (must report REHEARSAL-OK and save its results on the K80KIT partition)
+        run: scripts/k80/rehearse.sh
+      - name: Remove the image
+        if: always()
+        run: rm -rf build/k80/k80-live.iso build/k80/work
+      - name: Upload the rehearsal's results (text only, no NVIDIA files)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: k80-rehearsal
+          path: build/k80/rehearsal/
+          if-no-files-found: ignore
