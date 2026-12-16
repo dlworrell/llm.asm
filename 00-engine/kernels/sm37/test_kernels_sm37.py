@@ -3,7 +3,7 @@
 Run with `make test` in this directory, which builds the objects first.
 - k_smoke must equal tools/sass-toolchain/hello_sm37.sass, which the
   toolchain's tests hold to CUDA 11.4 ptxas's bytes.
-- The step 4b and 4c kernels must equal what CUDA 11.4 ptxas compiles from
+- The inference kernels must equal what CUDA 11.4 ptxas compiles from
   kernels_sm37.ptx, when PTXAS_SM37 names that ptxas.
 - Each kernel of the pack runs on the SM37 emulator, and its results must
   equal the NumPy replicas of reference_sm37.py bit for bit (needs NumPy).
@@ -40,6 +40,8 @@ except ImportError:          # NumPy is missing: the emulator tests skip
 PTXAS = os.environ.get("PTXAS_SM37")
 STEP_4B = ["k_embed_dequant", "k_rmsnorm", "k_matvec_q8_0", "k_argmax_p1", "k_argmax_p2"]
 STEP_4C = ["k_matvec_swiglu_q8_0", "k_matvec_q8_0_4w", "k_fused_qk_rope_gqa"]
+Q4_K = ["k_matvec_q4_k"]
+INFERENCE = STEP_4B + STEP_4C + Q4_K
 # Static shared memory of each kernel, in bytes: what the host passes at launch.
 SHARED = {"k_rmsnorm": 36, "k_argmax_p1": 64, "k_matvec_q8_0_4w": 16,
           "k_fused_qk_rope_gqa": 9856}
@@ -77,15 +79,15 @@ class KernelPackTests(unittest.TestCase):
 
     @unittest.skipUnless(PTXAS, "set PTXAS_SM37 to CUDA 11.4 ptxas to compare with it")
     @unittest.skipUnless(np, "NumPy is needed to read the cubin")
-    def test_step_4b_4c_kernels_match_ptxas(self):
+    def test_inference_kernels_match_ptxas(self):
         _, ks = kernels(BUILD / "kernels_sm37.o")
         with tempfile.TemporaryDirectory() as tmp:
             cubin = Path(tmp) / "kernels_sm37.cubin"
             subprocess.run([PTXAS, "-arch=sm_37", HERE / "kernels_sm37.ptx", "-o", cubin],
                            check=True)
             compiled = ke.load_cubin(cubin.read_bytes())
-        self.assertEqual(sorted(compiled), sorted(STEP_4B + STEP_4C))
-        for name in STEP_4B + STEP_4C:
+        self.assertEqual(sorted(compiled), sorted(INFERENCE))
+        for name in INFERENCE:
             with self.subTest(kernel=name):
                 self.assertEqual(without_padding(ks[name]), compiled[name].code)
                 self.assertEqual(SHARED.get(name, 0), compiled[name].shared)
@@ -167,7 +169,7 @@ class KernelPackTests(unittest.TestCase):
 
 @unittest.skipUnless(np, "NumPy is needed to run the kernels on the emulator")
 class KernelRunTests(unittest.TestCase):
-    """The NASM pack's step 4b and 4c kernels on the SM37 emulator, against the NumPy
+    """The NASM pack's inference kernels on the SM37 emulator, against the NumPy
     replicas bit for bit, and against float64 within a tolerance."""
 
     @classmethod
@@ -326,6 +328,66 @@ class KernelRunTests(unittest.TestCase):
         expected = out.copy()
         expected[1:2] = ref.matvec_swiglu(q, scales, q, scales, x)
         self.assertBits(mem.get(py, np.float32, len(out)), expected)
+
+    def test_matvec_q4_k(self):
+        """One to sixteen super-blocks, partial blocks of rows, add_res, large
+        x, signed d and dmin, and super-blocks whose scale bytes are all 0x00
+        or all 0xff."""
+        rng = np.random.default_rng(16)
+        for rows, k, add_res, x_scale in ((1, 256, 0, 1.0), (5, 512, 1, 1.0), (13, 1024, 0, 1.0),
+                                          (8, 2048, 1, 40.0), (3, 4096, 0, 1.0)):
+            with self.subTest(rows=rows, k=k, add_res=add_res, x_scale=x_scale):
+                data = ref.q4k_rows(rng, rows, k)
+                blk = data.reshape(rows, k // 256, ref.Q4K_BLOCK)
+                blk[0, 0, 4:16] = 0x00
+                blk[-1, -1, 4:16] = 0xff
+                x = (rng.standard_normal(k) * x_scale).astype(np.float32)
+                y_old = rng.standard_normal(rows + 1).astype(np.float32)
+                mem = ke.Memory()
+                pw, px, py = mem.put(data), mem.put(x), mem.put(y_old)
+                self.launch("k_matvec_q4_k", (-(-rows // 4),), (128,),
+                            struct.pack("<QQQIIII", py, pw, px, rows, k, data.shape[1], add_res), mem)
+                got = mem.get(py, np.float32, rows + 1)
+                self.assertBits(got[rows:], y_old[rows:])           # nothing past M
+                got = got[:rows]
+                self.assertBits(got, ref.matvec_q4_k(data, x, y_old[:rows] if add_res else None))
+                w64 = ref.q4k_dequant(data, k)
+                exact = w64 @ x.astype(np.float64) + (y_old[:rows] if add_res else 0)
+                scale = np.abs(w64) @ np.abs(x.astype(np.float64)) + 1
+                np.testing.assert_array_less(np.abs(got - exact), 1e-5 * scale)
+
+    def test_matvec_q4_k_zero_width(self):
+        x = np.empty(0, np.float32)
+        data = np.empty((1, 0), np.uint8)
+        for add_res in (0, 1):
+            with self.subTest(add_res=add_res):
+                out = np.array([-1.25, 3.25, -2.5], dtype=np.float32)
+                mem = ke.Memory()
+                py = mem.put(out)
+                end = mem.alloc(0)
+                # W and x have no readable bytes. Keep sentinels around y.
+                self.launch("k_matvec_q4_k", (1,), (128,),
+                            struct.pack("<QQQIIII", py + 4, end, end, 1, 0, 0, add_res), mem)
+                expected = out.copy()
+                expected[1:2] = ref.matvec_q4_k(data, x, out[1:2] if add_res else None)
+                self.assertBits(mem.get(py, np.float32, len(out)), expected)
+
+    def test_q4k_scale_min_matches_ggml(self):
+        """reference_sm37.q4k_scale_min against GGML's get_scale_min_k4,
+        transcribed literally, for every value of each byte it reads."""
+        rng = np.random.default_rng(17)
+        scales = rng.integers(0, 256, (4096, 12), dtype=np.uint8)
+        scales[:256, :] = np.arange(256, dtype=np.uint8)[:, None]
+        sc, m = ref.q4k_scale_min(scales)
+        for row in range(len(scales)):
+            q = [int(v) for v in scales[row]]
+            for j in range(8):
+                if j < 4:
+                    want = (q[j] & 63, q[j + 4] & 63)
+                else:
+                    want = ((q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4),
+                            (q[j + 4] >> 4) | ((q[j - 0] >> 6) << 4))
+                self.assertEqual((int(sc[row, j]), int(m[row, j])), want)
 
     def fused_attention(self, n_heads, n_kv, max_seq, pos, has_norm, rng):
         """Run k_fused_qk_rope_gqa once; check it against the replica bit for

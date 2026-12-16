@@ -2,7 +2,7 @@
 
 The GPU kernels for `TARGET=nvidia-gk210`, the Tesla K80.
 
-**Status:** one smoke kernel and eight inference kernels in a CPU-verifiable
+**Status:** one smoke kernel and nine inference kernels in a CPU-verifiable
 pack. There is no driver or host inference path for GK210 here, and this pack
 has not run on a physical K80.
 
@@ -16,6 +16,7 @@ has not run on a physical K80.
 | `k_matvec_swiglu_q8_0` | `silu(W_gate x) * (W_up x)`, Q8_0 gate and up weights, one warp per row |
 | `k_matvec_q8_0_4w` | Q8_0 weights times an FP32 vector, four warps per row, `K % 1024 == 0` |
 | `k_fused_qk_rope_gqa` | One decode step of attention, head_dim 128: optional Q/K RMSNorm, NeoX RoPE, the KV-cache write at `pos`, and GQA attention over an FP32 cache, without bias |
+| `k_matvec_q4_k` | Q4_K (`GGML_TYPE_Q4_K`) weights times an FP32 vector, one warp per row, `K % 256 == 0` |
 
 The inference kernels take the same parameters, in the same order, as their
 SM86 counterparts, from `c[0x0][0x140]`. `k_matvec_swiglu_q8_0` has a `u32` at
@@ -48,11 +49,13 @@ the default target.
 
 - `make test` requires:
   - `k_smoke` to equal [`hello_sm37.sass`](../../tools/sass-toolchain/hello_sm37.sass), which the toolchain's tests hold to the bytes CUDA 11.4 `ptxas` emits;
-  - with CUDA 11.4.152 `ptxas` and NumPy, the eight inference kernels to match
+  - with CUDA 11.4.152 `ptxas` and NumPy, the nine inference kernels to match
     the reference instruction and schedule bytes, and their emulator results to
     match independent NumPy calculations. The cases include both clamps of
     SwiGLU's exponent, attention at `pos` 0, below 16 and above it, groups of
-    1, 2 and 4 heads, attention without the Q/K norm, and `K = 0`;
+    1, 2 and 4 heads, attention without the Q/K norm, Q4_K scale bytes of all
+    `0x00` and all `0xff`, and `K = 0`. The Q4_K scale decoding is also checked
+    against GGML's `get_scale_min_k4`;
   - the test source to assemble to the same bytes as its listing;
   - bad operands to stop NASM.
 - The emulator runs a block's threads in a fixed order and does not detect
@@ -65,8 +68,11 @@ the default target.
 The existing [SM86 pack](../sm86/dense/kernels_sm86.asm) informed argument
 order, launch dimensions, the one-warp-per-row Q8_0 reduction, and the
 two-pass argmax, and for the later kernels the order of every FP32 operation
-in SwiGLU, the four-warp merge and the fused attention. No SM86 SASS was
-copied. The Kepler code originated in
+in SwiGLU, the four-warp merge and the fused attention.
+`k_matvec_q4_k` follows the SM86 [`k_matvec_q4_k`](../sm86/dense/q4k/kernels_q4k_sm86.asm):
+its parameters, the lane-to-nibble mapping and the order of its FP32
+operations. The Q4_K layout and the packing of its scales and mins are
+GGML's (`GGML_TYPE_Q4_K`, `get_scale_min_k4`). No SM86 SASS was copied. The Kepler code originated in
 [fork PR #13](https://github.com/dlworrell/llm.asm/pull/13) and
 [fork PR #14](https://github.com/dlworrell/llm.asm/pull/14): the PTX here was
 compiled with CUDA 11.4.152 `ptxas`, and its instructions and schedule bytes

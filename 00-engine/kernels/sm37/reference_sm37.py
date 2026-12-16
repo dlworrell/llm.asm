@@ -176,6 +176,90 @@ def matvec_4w(q, s, x, y_old=None):
     return y if y_old is None else add(y, y_old)
 
 
+Q4K_BLOCK = 144                  # bytes per Q4_K super-block of 256 weights
+
+
+def q4k_rows(rng, rows, k, d_scale=0.02):
+    """Random Q4_K rows (GGML_TYPE_Q4_K) as k_matvec_q4_k reads them: k / 256
+    super-blocks of FP16 d and dmin (either sign), 12 bytes of packed scales
+    and mins, and 128 bytes of nibbles. Any byte values are valid. Returns
+    bytes [rows, k / 256 * 144]."""
+    nb = k // 256
+    data = rng.integers(0, 256, (rows, nb, Q4K_BLOCK), dtype=np.uint8)
+    dm = (rng.standard_normal((rows, nb, 2)) * d_scale).astype(np.float16)
+    data[:, :, 0:4] = dm.view(np.uint8).reshape(rows, nb, 4)
+    return np.ascontiguousarray(data.reshape(rows, nb * Q4K_BLOCK))
+
+
+def q4k_scale_min(scales):
+    """GGML's get_scale_min_k4 for all 8 sub-blocks: scales[..., 12] uint8 ->
+    (sc[..., 8], m[..., 8]), each 0..63."""
+    s = scales.astype(np.uint32)
+    sc = np.empty(s.shape[:-1] + (8,), np.uint32)
+    m = np.empty_like(sc)
+    sc[..., :4] = s[..., 0:4] & 63
+    m[..., :4] = s[..., 4:8] & 63
+    sc[..., 4:] = (s[..., 8:12] & 15) | ((s[..., 0:4] >> 6) << 4)
+    m[..., 4:] = (s[..., 8:12] >> 4) | ((s[..., 4:8] >> 6) << 4)
+    return sc, m
+
+
+def q4k_dequant(data, k):
+    """The weights of Q4_K rows in float64: w = d * sc * q - dmin * m."""
+    rows = data.shape[0]
+    blk = data.reshape(rows, k // 256, Q4K_BLOCK)
+    d = blk[..., 0:2].copy().view(np.float16)[..., 0].astype(np.float64)
+    dmin = blk[..., 2:4].copy().view(np.float16)[..., 0].astype(np.float64)
+    sc, m = q4k_scale_min(blk[..., 4:16])
+    qs = blk[..., 16:].reshape(rows, k // 256, 4, 32)
+    q = np.concatenate([qs[..., None, :] & 15, qs[..., None, :] >> 4], axis=-2)  # [.., c, lo/hi, 32]
+    q = q.reshape(rows, k // 256, 8, 32).astype(np.float64)
+    w = d[..., None, None] * sc[..., None] * q - dmin[..., None, None] * m[..., None]
+    return w.reshape(rows, k)
+
+
+def matvec_q4_k(data, x, y_old=None):
+    """k_matvec_q4_k: in each super-block, lane l = 8c + j takes nibble bytes
+    4j .. 4j + 3 of chunk c (q0..q3 low, then high) with x[64c + 4j ..] and
+    the 4 x values 32 further on, and adds
+        d * (sc0 * dot_lo fma sc1 * dot_hi) - dmin * (m0 * sx_lo fma m1 * sx_hi)
+    to its sum with two FMAs, in the SM86 kernel's order. The warp then adds
+    its 32 sums; add_res adds the old y last."""
+    rows = data.shape[0]
+    k = x.shape[0]
+    nb = k // 256
+    lanes = np.arange(32)
+    c, j = lanes // 8, lanes % 8
+    acc = np.zeros((rows, 32), F32)
+    blk = data.reshape(rows, nb, Q4K_BLOCK)
+    for b in range(nb):
+        h = blk[:, b]
+        d = h[:, 0:2].copy().view(np.float16)[:, 0].astype(F32)[:, None]
+        dmin = h[:, 2:4].copy().view(np.float16)[:, 0].astype(F32)[:, None]
+        sc, m = q4k_scale_min(h[:, 4:16])                     # [rows, 8]
+        sc0, sc1 = sc[:, 2 * c].astype(F32), sc[:, 2 * c + 1].astype(F32)
+        m0, m1 = m[:, 2 * c].astype(F32), m[:, 2 * c + 1].astype(F32)
+        qb = h[:, 16 + 32 * c[:, None] + 4 * j[:, None] + np.arange(4)]   # [rows, 32, 4]
+        lo, hi = (qb & 15).astype(F32), (qb >> 4).astype(F32)
+        base = 256 * b + 64 * c[:, None] + 4 * j[:, None] + np.arange(4)
+        xl, xh = x[base], x[base + 32]                        # [32, 4]
+
+        def half(q, xv):
+            a = fma(q[..., 2], xv[..., 2], mul(q[..., 0], xv[..., 0]))
+            bb = fma(q[..., 3], xv[..., 3], mul(q[..., 1], xv[..., 1]))
+            sx = add(add(xv[..., 0], xv[..., 1]), add(xv[..., 2], xv[..., 3]))
+            return add(a, bb), np.broadcast_to(sx, a.shape)
+
+        dot_lo, sx_lo = half(lo, xl)
+        dot_hi, sx_hi = half(hi, xh)
+        t1 = fma(sc1, dot_hi, mul(sc0, dot_lo))
+        t2 = fma(m1, sx_hi, mul(m0, sx_lo))
+        acc = fma(d, t1, acc)
+        acc = fma(-dmin, t2, acc)
+    y = butterfly(acc, (16, 8, 4, 2, 1), add)[:, 0]
+    return y if y_old is None else add(y, y_old)
+
+
 LOG2E = f32(0x3fb8aa3b)          # log2(e), as the SM86 kernels round it
 NEG_BIG = f32(0xf1800000)        # -1.267e30, the SM86 kernels' "-inf"
 

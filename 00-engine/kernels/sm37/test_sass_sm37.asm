@@ -185,6 +185,17 @@ k_test_d:                                           ; step 4b's macros
     K_LDG_E_64_P         R238, R252, 0x70, PRED_NP1
     K_STS_64             R239, 0x2180, R240, 0x71
     K_STS_64             RZ, -8, R242, 0x72, PRED_P2
+    K_BFE_U32_I          R244, R245, 0x400, 0x73          ; k_matvec_q4_k's macro
+    K_BFE_U32_I          RZ, RZ, 0x7ffff, 0x74, PRED_NP2
+    K_BFE_U32_I          R246, R247, -0x80000, 0x75
+    K_LDG_E_T            R248, R250, 0x76
+    K_LDG_E_T            RZ, R252, 0x77, PRED_P3
+    K_I2F_F32_U32        R249, R251, 0x78
+    K_I2F_F32_U32        RZ, RZ, 0x79, PRED_NP5
+    K_F2F_F32_F16_H1     R245, R247, 0x7a
+    K_F2F_F32_F16_H1     RZ, RZ, 0x7b, PRED_P6
+    K_FFMA_NA            R240, R241, R242, R243, 0x7c
+    K_FFMA_NA            RZ, RZ, RZ, R244, 0x7d, PRED_NP0
     K_EXIT               0x47
     K_END_KERNEL
 

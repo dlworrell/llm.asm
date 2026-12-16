@@ -647,6 +647,11 @@
 %macro K_BFI_I 5-6 PRED_PT
     K__DAIC 0xb780000000000001, %1, %2, %3, %4, %5, %6
 %endmacro
+; K_BFE_U32_I Rd, Ra, imm20, sched [, guard] - Ra's field, zero-extended;
+;   imm holds the position in bits 0-7 and the width in bits 8-15
+%macro K_BFE_U32_I 4-5 PRED_PT
+    K__DAI 0xc000000000000001, %1, %2, %3, %4, %5
+%endmacro
 
 ; K_ISETP_<cond> Pp, Pq, Ra, Rb, Pr, sched [, guard]
 ;   Pp = (Ra cond Rb) AND Pr, Pq = !(Ra cond Rb) AND Pr; _C0 compares with c[0x0][off]
@@ -720,6 +725,10 @@
 %macro K_FFMA 5-6 PRED_PT
     K__DABC 0xcc00000000000002, %1, %2, %3, %4, %5, %6
 %endmacro
+; K_FFMA_NA Rd, Ra, Rb, Rc, sched [, guard] - -Ra * Rb + Rc, rounded once
+%macro K_FFMA_NA 5-6 PRED_PT
+    K__DABC 0xcc08000000000002, %1, %2, %3, %4, %5, %6
+%endmacro
 
 ; K_FFMA_R_C0 Rd, Ra, Rb, off, sched [, guard] - FFMA Rd, Ra, Rb, c[0x0][off]
 %macro K_FFMA_R_C0 5-6 PRED_PT
@@ -761,6 +770,10 @@
 %macro K_I2F_F32_S32 3-4 PRED_PT
     K__DB 0xe5c000000000a802, %1, %2, %3, %4
 %endmacro
+; K_I2F_F32_U32 Rd, Rb, sched [, guard]
+%macro K_I2F_F32_U32 3-4 PRED_PT
+    K__DB 0xe5c0000000002802, %1, %2, %3, %4
+%endmacro
 
 ; K_I2F_F32_S8 Rd, Rb, byte, sched [, guard] - byte 0..3 of Rb, signed
 %macro K_I2F_F32_S8 4-5 PRED_PT
@@ -771,6 +784,10 @@
 ; K_F2F_F32_F16 Rd, Rb, sched [, guard] - the low half of Rb, half to float
 %macro K_F2F_F32_F16 3-4 PRED_PT
     K__DB 0xe540000000001802, %1, %2, %3, %4
+%endmacro
+; K_F2F_F32_F16_H1 Rd, Rb, sched [, guard] - the high half of Rb, half to float
+%macro K_F2F_F32_F16_H1 3-4 PRED_PT
+    K__DB 0xe540100000001802, %1, %2, %3, %4
 %endmacro
 
 ; ============================================================================
@@ -830,6 +847,10 @@
     K_CHECK_VEC %1, 2
     K_CHECK_VEC %2, 2
     K__DA 0x6002908e7f800001, %1, %2, %3, %4
+%endmacro
+%macro K_LDG_E_T 3-4 PRED_PT
+    K_CHECK_VEC %2, 2
+    K__DA 0x600210857f800001, %1, %2, %3, %4
 %endmacro
 %macro K_LDG_E_U16_P 3-4 PRED_PT
     K_CHECK_VEC %2, 2
