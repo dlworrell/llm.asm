@@ -335,6 +335,11 @@ form("PRMT", 0xb600087ffb9ffc0d, "{D}, {A}, {I}, {C}")
 # BFI D, A, B, C inserts A's low bits into C: B holds the position in bits
 # 0-7 and the width in bits 8-15.
 form("BFI", 0xb783fc01811c0001, "{D}[.CC:50], {A}, {I}, {C}")
+# BFE D, A, B extracts a field of A, zero- or sign-extended: B holds the
+# position in bits 0-7 and the width in bits 8-15, as for BFI.
+for name, sign in [("BFE", 1 << 51), ("BFE.U32", 0)]:
+    form(name, 0xe000000000000002 | sign, "{D}, {A}, {B}")
+    form(name, 0xc000000000000001 | sign, "{D}, {A}, {I}")
 for name, sign in [("IMNMX", 1 << 51), ("IMNMX.U32", 0)]:
     form(name, 0xe100000000000002 | sign, "{D}, {A}, {B}, {R}")
     form(name, 0x6100000000000002 | sign, "{D}, {A}, c[{X}][{K}], {R}")

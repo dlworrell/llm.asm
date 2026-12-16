@@ -733,6 +733,25 @@ def _bfi(emu, op, ix, at):
     emu.dest(op, ix, v.astype(np.uint32))
 
 
+@handler("BFE")
+def _bfe(emu, op, ix, at):
+    # BFE D, A, B: the field of A at B's position (bits 0-7) and width (bits
+    # 8-15), zero-extended for .U32 and sign-extended otherwise. A width of 0
+    # gives 0. As for BFI, fields that reach past bit 31, and other bits set
+    # in B, are not modelled.
+    d, a, b = op.operands
+    ctl = emu.value(b, ix, op)
+    pos, width = ctl & np.uint32(0xff), (ctl >> np.uint32(8)) & np.uint32(0xff)
+    if (ctl >> np.uint32(16)).any() or (pos + width > 32).any():
+        emu.fail(op, "a field past bit 31 is not modelled")
+    pos, width = pos.astype(np.uint64), width.astype(np.uint64)
+    v = (emu.value(a, ix, op).astype(np.uint64) >> pos) & ((np.uint64(1) << width) - np.uint64(1))
+    if "U32" not in op.parts:
+        sign = np.where(width > 0, np.uint64(1) << (width - np.uint64(1)) % np.uint64(64), np.uint64(0))
+        v = np.where(v & sign, v | ~((sign << np.uint64(1)) - np.uint64(1)), v)
+    emu.dest(op, ix, (v & np.uint64(0xffffffff)).astype(np.uint32))
+
+
 @handler("IMNMX")
 def _imnmx(emu, op, ix, at):
     d, a, b, p = op.operands

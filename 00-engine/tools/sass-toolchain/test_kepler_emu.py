@@ -574,6 +574,45 @@ class PtxasOracleTests(unittest.TestCase):
             bad = np.nonzero(got[:, j] != w)[0]
             self.assertFalse(len(bad), f"bfi {j}: a={a[bad[:3]]} b={b[bad[:3]]}")
 
+    def test_bit_fields(self):
+        k = self.kernel("bit_fields", "BFE", "BFE.U32")
+        rng = np.random.default_rng(15)
+        n = 512
+        edge = np.array([0, M32, 0x80000000, 0x7fffffff, 0x000000f0, 0x0000ff00,
+                         0xfc000000, 0x02000000], np.uint32)
+        a = np.concatenate([edge, rng.integers(0, 2 ** 32, n - len(edge), dtype=np.uint32)])
+        # Fields with position + width <= 32: every position, every width at
+        # position 0, width 0, and random fields.
+        pos = rng.integers(0, 32, n).astype(np.uint32)
+        pos[:32] = np.arange(32)
+        pos[32:65] = 0
+        width = (rng.integers(0, 2 ** 16, n) % (33 - pos)).astype(np.uint32)
+        width[32:65] = np.arange(33)
+        width[65:97] = 0
+        b = (rng.integers(0, 2 ** 32, n, dtype=np.uint32) & ~np.uint32(0x3f1f)) | pos | (width << 8)
+        mem = ke.Memory()
+        pa, pb = mem.put(a), mem.put(b)
+        out = mem.alloc(64 * n)
+        launch(k, (n // 128,), (128,), struct.pack("<QQQ", out, pa, pb), mem)
+        got = mem.get(out, np.uint32, 16 * n).reshape(n, 16)
+
+        def field(v, pos, width, signed):
+            v = (v.astype(np.uint64) >> pos) & ((np.uint64(1) << width) - np.uint64(1))
+            if signed:
+                sign = np.where(width > 0, np.uint64(1) << ((width - np.uint64(1)) % np.uint64(64)),
+                                np.uint64(0))
+                v = np.where(v & sign, v - (sign << np.uint64(1)), v)
+            return (v & np.uint64(M32)).astype(np.uint32)
+
+        pos, width = pos.astype(np.uint64), width.astype(np.uint64)
+        want = [field(a, 4, 4, False), field(a, 2, 6, False), field(a, 26, 5, False),
+                field(a, 4, 4, True), field(a, 8, 8, True), field(a, 25, 6, True),
+                field(a, pos, width, False), field(a, pos, width, True)]
+        for j, w in enumerate(want):
+            bad = np.nonzero(got[:, j] != w)[0]
+            self.assertFalse(len(bad), f"bfe {j}: a={a[bad[:3]]} b={b[bad[:3]]} "
+                                       f"got={got[bad[:3], j]} want={w[bad[:3]]}")
+
     def test_fp_ops(self):
         k = self.kernel("fp_ops", "FADD", "FADD.FTZ", "FMUL", "FMUL.FTZ", "FFMA", "FFMA.FTZ",
                         "FMUL32I", "FMNMX", "FMNMX.FTZ", "FSET.NAN.AND", "FSET.GEU.AND", "FSETP.GT.AND",

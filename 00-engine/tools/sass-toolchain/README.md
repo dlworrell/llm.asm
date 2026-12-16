@@ -66,7 +66,7 @@ NVDISASM=/usr/local/cuda/bin/nvdisasm sh verify_repo.sh .. /path/to/new-output-d
 
 ## SM37: Kepler GK210 (Tesla K80)
 
-`--arch SM37` assembles, disassembles and verifies Kepler GK210 code, the first step towards a Tesla K80 target. Kepler code is a series of 64-byte groups: one scheduling control word, then seven 64-bit instructions. That layout has its own codec, `kepler.py`, with 944 instruction forms. They cover the instruction classes that token-decoding kernels need (`FFMA`, `FMUL`, `FADD`, `MUFU`, global and shared loads and stores, `SHFL`, `BAR`, `ISETP`, `BRA`, `EXIT`, `S2R`, `IMAD`, `ISCADD`) and every instruction CUDA 11.4 `ptxas` emits for the reference kernels in `sm37_reference.ptx` and the emulator's test kernels in `sm37_semantics.ptx`. `hello_sm37.sass` is a smoke kernel, `out[i] = i * 3 + base`, as `ptxas` compiles it; it assembles to the same 128 bytes.
+`--arch SM37` assembles, disassembles and verifies Kepler GK210 code, the first step towards a Tesla K80 target. Kepler code is a series of 64-byte groups: one scheduling control word, then seven 64-bit instructions. That layout has its own codec, `kepler.py`, with 950 instruction forms. They cover the instruction classes that token-decoding kernels need (`FFMA`, `FMUL`, `FADD`, `MUFU`, global and shared loads and stores, `SHFL`, `BAR`, `ISETP`, `BRA`, `EXIT`, `S2R`, `IMAD`, `ISCADD`) and every instruction CUDA 11.4 `ptxas` emits for the reference kernels in `sm37_reference.ptx` and the emulator's test kernels in `sm37_semantics.ptx`. `hello_sm37.sass` is a smoke kernel, `out[i] = i * 3 + base`, as `ptxas` compiles it; it assembles to the same 128 bytes.
 
 ```sh
 python3 -B sass.py asm --arch SM37 hello_sm37.sass -o /tmp/hello_sm37.bin
@@ -102,7 +102,7 @@ The toolchain stores each schedule byte exactly as written and does not interpre
 | Variable | Tool | What the tests check with it |
 | --- | --- | --- |
 | (none) | — | `ptxas`'s words for the smoke and decode-set kernels; byte-exact round trips of both and of random encodings of every form; that no two forms overlap; labels, groups and padding; malformed input |
-| `NVDISASM_SM37` | CUDA 11.4 `nvdisasm` | 8 random encodings of every form, for each of three seeds (22,656 words): each must decode in `nvdisasm`, and its text must encode back to the same word |
+| `NVDISASM_SM37` | CUDA 11.4 `nvdisasm` | 8 random encodings of every form, for each of three seeds (22,800 words): each must decode in `nvdisasm`, and its text must encode back to the same word |
 | `PTXAS_SM37` | CUDA 11.4 `ptxas` | `sm37_reference.ptx` still compiles to the words in the tests, and all five kernels (36 groups) decode and reassemble to their own bytes; with `NVDISASM_SM37` also set, `nvdisasm` must agree on each kernel |
 
 ```sh
